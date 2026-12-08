@@ -9,11 +9,14 @@ import time
 from _support import check, done, pump
 
 from dsniper import capture
+from dsniper.config import Config, Step
+from dsniper.engine import SniperEngine
 
 
 def main():
     import tkinter as tk
     root = tk.Tk()
+    root.title("DeltaSniper测试-绑定目标")
     root.geometry("320x200+120+120")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
@@ -96,6 +99,24 @@ def main():
 
     box = capture.screen_box(img2, hwnd, region)
     check("screen_box 能算回屏幕坐标", box == (ox + 20, oy + 20), str(box))
+
+
+    # 引擎按「目标窗口标题」绑定
+    root.update()
+    eng = SniperEngine()
+    st = Step(name="绑定", region=[ox + 20, oy + 20, 120, 60], stride=4)
+    cfg = Config(name="bind", steps=[st],
+                 target_title="DeltaSniper测试-绑定目标")
+    h = eng._bind_window(cfg, st)
+    check("按标题找到并绑定窗口", h == hwnd, hex(h) + " / " + hex(hwnd))
+    check("说明写明窗口直抓", "窗口直抓" in eng.capture_note, eng.capture_note)
+    cfg.capture_mode = "screen"
+    check("指定屏幕抓图就不绑定", eng._bind_window(cfg, st) == 0, eng.capture_note)
+    cfg.capture_mode = "auto"
+    cfg.target_title = "绝对不存在的窗口标题zzz"
+    check("找不到目标窗口就回退屏幕", eng._bind_window(cfg, st) == 0, eng.capture_note)
+    check("说明了找不到", "找不到" in eng.capture_note, eng.capture_note)
+    eng.close()
 
     root.destroy()
     done("CAPTURE")
