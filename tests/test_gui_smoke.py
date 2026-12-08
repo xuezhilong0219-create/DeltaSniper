@@ -163,6 +163,52 @@ def main():
     check("末尾是回车键", app.cfg.steps[-1].action == "key"
           and "enter" in app.cfg.steps[-1].keys, app.cfg.steps[-1].summary())
 
+    # 预设：自绘下拉 + 我的预设
+    print("[界面] 预设：我的预设 / 删除")
+    udir = os.path.join(TMP, "presets")
+    shutil.rmtree(udir, ignore_errors=True)
+    old_dir = presets.PRESET_DIR
+    presets.PRESET_DIR = udir
+    app._refresh_presets()
+    before = len(app._preset_rows)
+    check("预设数量与后端一致", before == len(presets.all_presets(udir)), before)
+    check("内置预设删除按钮是灰的",
+          str(app.btn_preset_del.cget("state")) == "disabled",
+          str(app.btn_preset_del.cget("state")))
+    gui.simpledialog.askstring = lambda *a, **k: "界面测试预设"
+    app.preset_save_as()
+    app.update()
+    check("另存为预设后列表变长", len(app._preset_rows) == before + 1,
+          len(app._preset_rows))
+    check("用户预设带星标", app.lbl_preset_name.cget("text").startswith("★"),
+          app.lbl_preset_name.cget("text"))
+    check("用户预设可删除",
+          str(app.btn_preset_del.cget("state")) == "normal",
+          str(app.btn_preset_del.cget("state")))
+    app.toggle_preset_popup()
+    app.update()
+    pop = app._preset_pop
+    check("点开下拉弹层", pop is not None)
+    if pop is not None:
+        lb = [w for w in pop.winfo_children()[0].winfo_children()
+              if isinstance(w, gui.tk.Listbox)][0]
+        items = list(lb.get(0, "end"))
+        check("弹层宽度够长", pop.winfo_width() >= 270, pop.winfo_width())
+        check("长名字没被截断", items and not any(x.endswith("…") for x in items),
+              [x for x in items if x.endswith("…")])
+        check("弹层条数与预设一致", len(items) == len(app._preset_rows), len(items))
+    app.nb.select(1)
+    app.update()
+    check("切标签收起弹层", app._preset_pop is None)
+    app.preset_delete()
+    app.update()
+    check("删除用户预设后列表恢复", len(app._preset_rows) == before,
+          len(app._preset_rows))
+    check("预设文件已删", not os.listdir(udir) if os.path.isdir(udir) else True,
+          os.listdir(udir) if os.path.isdir(udir) else "-")
+    presets.PRESET_DIR = old_dir
+    app._refresh_presets()
+
     app.destroy()
     shutil.rmtree(os.path.join(TMP, "profiles"), ignore_errors=True)
     done("GUI")

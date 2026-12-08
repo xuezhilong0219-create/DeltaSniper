@@ -25,6 +25,7 @@ HOME_DIR = os.path.join(os.path.expanduser("~"), ".delta_sniper")
 CONFIG_PATH = os.path.join(HOME_DIR, "config.json")   # 兼容 v1
 PROFILE_DIR = os.path.join(HOME_DIR, "profiles")
 TEMPLATE_DIR = os.path.join(HOME_DIR, "templates")
+PRESET_DIR = os.path.join(HOME_DIR, "presets")   # 用户自己存的预设
 VERSION = 2
 
 MODES = ("green", "color", "point", "template", "diff", "bright", "text", "always")
@@ -328,7 +329,7 @@ def now_stamp() -> str:
 
 
 def ensure_dirs() -> None:
-    for d in (HOME_DIR, PROFILE_DIR, TEMPLATE_DIR):
+    for d in (HOME_DIR, PROFILE_DIR, TEMPLATE_DIR, PRESET_DIR):
         try:
             os.makedirs(d, exist_ok=True)
         except Exception:

@@ -81,6 +81,43 @@ def main():
     check("每个预设都能 build 出步骤", not bad, str(bad))
     check("预设 key 唯一", len({p.key for p in presets.PRESETS}) == len(presets.PRESETS))
 
+    print("[预设] 我的预设（用户自定义）")
+    udir = os.path.join(TMP, "presets")
+    shutil.rmtree(udir, ignore_errors=True)
+    base = presets.build("green_click")
+    base.name = "我的签到"
+    key = presets.save_user(base, "我的签到", udir)
+    check("保存返回 user: key", key.startswith("user:"), key)
+    check("文件落到目录里", os.path.exists(os.path.join(udir, "我的签到.json")),
+          os.listdir(udir))
+    users = presets.user_presets(udir)
+    check("读回一个用户预设", len(users) == 1 and users[0].user, str(len(users)))
+    check("读回名字与分类", users[0].name == "我的签到" and users[0].category, users[0].name)
+    allp = presets.all_presets(udir)
+    check("内置排在用户前面", len(allp) == len(presets.PRESETS) + 1
+          and not allp[0].user and allp[-1].user, str(len(allp)))
+    c2 = presets.build(key, udir)
+    check("按 key 能读回配置", c2 is not None and c2.name == "我的签到" and len(c2.steps) > 0,
+          c2.name if c2 else None)
+    try:
+        presets.save_user(base, "我的签到", udir)
+        dup = False
+    except ValueError:
+        dup = True
+    check("重名被拒绝", dup)
+    try:
+        presets.save_user(base, "  ", udir)
+        empty = False
+    except ValueError:
+        empty = True
+    check("空名字被拒绝", empty)
+    check("内置预设删不掉", presets.delete_user("green_click", udir) is False)
+    check("删用户预设", presets.delete_user(key, udir) is True)
+    check("删完列表回到内置数", len(presets.all_presets(udir)) == len(presets.PRESETS))
+    with open(os.path.join(udir, "坏文件.json"), "w", encoding="utf-8") as f:
+        f.write("{ not json")
+    check("坏文件被跳过", presets.user_presets(udir) == [])
+
     done("PROFILES")
 
 

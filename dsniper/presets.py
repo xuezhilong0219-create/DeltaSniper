@@ -6,10 +6,12 @@
 """
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
 from typing import Callable
 
-from .config import Config, Step
+from .config import PRESET_DIR, Config, Step, safe_filename
 
 
 @dataclass
@@ -19,6 +21,11 @@ class Preset:
     category: str
     summary: str
     build: Callable[[], Config]
+
+    @property
+    def user(self) -> bool:
+        """用户自己存的预设（可以删除），内置的不能删。"""
+        return self.key.startswith("user:")
 
 
 def _delta_buy() -> Config:
@@ -186,13 +193,126 @@ PRESETS: list[Preset] = [
 ]
 
 
-def get(key: str) -> Preset | None:
+def _dir(directory: str | None = None) -> str:
+    return directory or PRESET_DIR
+
+
+def _load_user_file(path: str) -> Config:
+    """用户预设文件有两种写法：{preset:1,...,config:{...}} 或裸 Config。"""
+    with open(path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    if isinstance(raw, dict) and isinstance(raw.get("config"), dict):
+        return Config.from_dict(raw["config"])
+    return Config.load(path)
+
+
+def user_presets(directory: str | None = None) -> list[Preset]:
+    """读出用户自己存的预设（%USERPROFILE%\\.delta_sniper\\presets）。"""
+    out: list[Preset] = []
+    d = _dir(directory)
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for fn in names:
+        if not fn.lower().endswith(".json"):
+            continue
+        path = os.path.join(d, fn)
+        stem = os.path.splitext(fn)[0]
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        if isinstance(raw.get("config"), dict):
+            data, meta = raw["config"], raw
+        else:
+            data, meta = raw, {}
+        try:
+            cfg = Config.from_dict(data)
+        except Exception:
+            continue
+        name = (meta.get("name") or cfg.name or stem).strip() or stem
+        cat = (meta.get("category") or cfg.category or "通用").strip() or "通用"
+        summ = (meta.get("summary") or cfg.description or "我的预设").strip()
+        out.append(Preset("user:" + stem, name, cat, summ,
+                          (lambda p=path: _load_user_file(p))))
+    return out
+
+
+def all_presets(directory: str | None = None) -> list[Preset]:
+    """内置 + 用户预设。用户预设排在后面，界面里带 ★ 标记。"""
+    rows = list(PRESETS)
+    keys = {r.key for r in rows}
+    names = {r.name.casefold() for r in rows}
+    for r in user_presets(directory):
+        if r.key in keys or r.name.casefold() in names:
+            continue
+        rows.append(r)
+    return rows
+
+
+def is_user(key: str) -> bool:
+    return (key or "").startswith("user:")
+
+
+def save_user(cfg: Config, name: str, directory: str | None = None) -> str:
+    """把一份配置存成「我的预设」，返回它的 key。重名会抛 ValueError。"""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("预设名不能为空")
+    if name.casefold() in {r.name.casefold() for r in all_presets(directory)}:
+        raise ValueError(f"已经有一个叫「{name}」的预设了")
+    d = _dir(directory)
+    os.makedirs(d, exist_ok=True)
+    stem = safe_filename(name)
+    path = os.path.join(d, stem + ".json")
+    n = 2
+    while os.path.exists(path):
+        path = os.path.join(d, f"{stem} {n}.json")
+        stem = f"{stem} {n}"
+        n += 1
+    data = cfg.copy()
+    data.name = name
+    payload = {
+        "preset": 1,
+        "name": name,
+        "category": data.category or "通用",
+        "summary": (data.description or "").strip()[:200],
+        "config": data.to_dict(),
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    return "user:" + stem
+
+
+def delete_user(key: str, directory: str | None = None) -> bool:
+    """删掉一个用户预设。内置预设永远返回 False。"""
+    if not is_user(key):
+        return False
+    stem = key[5:]
+    if not stem or os.path.basename(stem) != stem:
+        return False
+    path = os.path.join(_dir(directory), stem + ".json")
+    try:
+        os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
+def get(key: str, directory: str | None = None) -> Preset | None:
     for p in PRESETS:
+        if p.key == key:
+            return p
+    for p in user_presets(directory):
         if p.key == key:
             return p
     return None
 
 
-def build(key: str) -> Config | None:
-    p = get(key)
+def build(key: str, directory: str | None = None) -> Config | None:
+    p = get(key, directory)
     return p.build() if p else None

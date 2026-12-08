@@ -16,7 +16,7 @@ import os
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 from . import capture, config as cfgmod, hotkeys, picker, presets, profiles, recorder
 from . import vision, winapi
@@ -445,21 +445,41 @@ class App(tk.Tk):
         b.pack(side="left")
         Tooltip(b, "把当前设置写回这个档案（Ctrl+S）")
 
-        # 预设
+        # 预设：自绘下拉（ttk.Combobox 的弹层宽度跟着控件走，长名字必被裁）
         box = self._card(left, "预设模板")
-        self.cmb_preset = ttk.Combobox(box, state="readonly", values=[])
-        self.cmb_preset.pack(fill="x")
-        self._preset_rows = profiles.preset_configs()
-        self.cmb_preset["values"] = [f"{n}（{c}）" for (_k, n, c, _s) in self._preset_rows]
-        self.cmb_preset.current(0)
-        self.cmb_preset.bind("<<ComboboxSelected>>", lambda e: self._show_preset_hint())
-        self.lbl_preset = tk.Label(box, text="", bg=PANEL, fg=MUTED, anchor="w",
-                                   justify="left", wraplength=272, font=(FONT, 8))
-        self.lbl_preset.pack(fill="x", pady=(5, 7))
-        b = ttk.Button(box, text="载入这个预设", command=self.load_preset)
-        b.pack(fill="x")
-        Tooltip(b, "用预设覆盖当前档案的全部步骤")
-        self._show_preset_hint()
+        self._preset_rows = []
+        self._preset_index = 0
+        self._preset_pop = None
+        self._preset_bound = False
+        self.btn_preset = tk.Button(
+            box, text="浏览预设 ▾", anchor="w", justify="left",
+            bg=PANEL2, fg=FG, activebackground="#1B2942", activeforeground=FG,
+            relief="flat", bd=0, padx=10, pady=7, cursor="hand2",
+            font=(FONT, 9), highlightthickness=1, highlightbackground=LINE,
+            command=self.toggle_preset_popup)
+        self.btn_preset.pack(fill="x")
+        Tooltip(self.btn_preset, "点开预设列表：单击预览，双击直接载入")
+        self.lbl_preset_name = tk.Label(
+            box, text="", bg=PANEL, fg=FG, anchor="w", justify="left",
+            wraplength=272, font=(FONT, 9))
+        self.lbl_preset_name.pack(fill="x", pady=(8, 0))
+        self.lbl_preset = tk.Label(
+            box, text="", bg=PANEL, fg=MUTED, anchor="w", justify="left",
+            wraplength=272, font=(FONT, 8))
+        self.lbl_preset.pack(fill="x", pady=(2, 8))
+        row = tk.Frame(box, bg=PANEL)
+        row.pack(fill="x")
+        b = ttk.Button(row, text="载入", style="Small.TButton", command=self.load_preset)
+        b.pack(side="left", padx=(0, 3))
+        Tooltip(b, "用选中的预设覆盖当前档案的全部步骤")
+        b = ttk.Button(row, text="另存为预设", style="Small.TButton", command=self.preset_save_as)
+        b.pack(side="left", padx=(0, 3))
+        Tooltip(b, "把当前这套配置存进「我的预设」，以后随时载入")
+        self.btn_preset_del = ttk.Button(row, text="删除", style="Small.TButton",
+                                         command=self.preset_delete)
+        self.btn_preset_del.pack(side="left")
+        Tooltip(self.btn_preset_del, "只删「★ 我的预设」；内置预设删不掉（升级后还会回来）")
+        self._refresh_presets()
 
         # 步骤
         box = self._card(left, "步骤", expand=True)
@@ -537,6 +557,7 @@ class App(tk.Tk):
         right.pack(side="left", fill="both", expand=True, padx=(14, 16))
         self.nb = _Tabs(right)
         self.nb.pack(fill="both", expand=True)
+        self.nb.on_change = self._on_tab_change
         self._build_tab_step(self.nb)
         self._build_tab_scene(self.nb)
         self._build_tab_record(self.nb)
@@ -1689,29 +1710,266 @@ class App(tk.Tk):
         self.log("ok", f"已保存：{self.path}")
 
     # ================================================================== 预设
-    def _show_preset_hint(self) -> None:
-        idx = self.cmb_preset.current()
-        if 0 <= idx < len(self._preset_rows):
-            self.lbl_preset.configure(text=self._preset_rows[idx][3])
+    def _preset_label(self, i: int) -> str:
+        """列表里显示的名字：用户预设带 ★，内置预设不带分类后缀（名字里已有）。"""
+        row = self._preset_rows[i]
+        return ("★ " if row.user else "") + row.name
 
-    def load_preset(self) -> None:
-        idx = self.cmb_preset.current()
-        if not (0 <= idx < len(self._preset_rows)):
+    def _current_preset(self):
+        rows = self._preset_rows
+        if not rows:
+            return None
+        self._preset_index = max(0, min(self._preset_index, len(rows) - 1))
+        return rows[self._preset_index]
+
+    def _refresh_presets(self, select_key: str = "", index=None) -> None:
+        """重新读一遍预设（用户新增/删除后要刷）。"""
+        self._preset_rows = presets.all_presets()
+        rows = self._preset_rows
+        if select_key:
+            for i, r in enumerate(rows):
+                if r.key == select_key:
+                    self._preset_index = i
+                    break
+            else:
+                self._preset_index = 0
+        elif index is not None:
+            self._preset_index = index
+        self._preset_index = max(0, min(self._preset_index, len(rows) - 1)) if rows else 0
+        self._show_preset_hint()
+
+    def _show_preset_hint(self) -> None:
+        if not hasattr(self, "lbl_preset_name"):
             return
-        key = self._preset_rows[idx][0]
+        rows = self._preset_rows
+        if not rows:
+            self.lbl_preset_name.configure(text="没有可用预设")
+            self.lbl_preset.configure(text="")
+            self._update_preset_buttons()
+            return
+        row = self._current_preset()
+        self.lbl_preset_name.configure(text=self._preset_label(self._preset_index))
+        self.lbl_preset.configure(text=(row.summary or "") if row else "")
+        self._update_preset_buttons()
+
+    def _update_preset_buttons(self) -> None:
+        if not hasattr(self, "btn_preset"):
+            return
+        row = self._current_preset()
+        self.btn_preset.configure(text=f"浏览预设（{len(self._preset_rows)}）▾")
+        self.btn_preset_del.configure(state="normal" if (row and row.user) else "disabled")
+
+    @staticmethod
+    def _fit_text(font, text: str, max_w: int) -> str:
+        if font.measure(text) <= max_w:
+            return text
+        cut = text
+        while cut and font.measure(cut + "…") > max_w:
+            cut = cut[:-1]
+        return (cut + "…") if cut else "…"
+
+    # ---------------------------------------------------------------- 预设下拉
+    def toggle_preset_popup(self) -> None:
+        if self._preset_pop is not None:
+            self._close_preset_popup()
+        else:
+            self._open_preset_popup()
+
+    def _open_preset_popup(self) -> None:
+        self._close_preset_popup()
+        rows = self._preset_rows
+        if not rows:
+            return
+        win = tk.Toplevel(self)
+        win.withdraw()
+        win.overrideredirect(True)
+        win.configure(bg=LINE)
+        try:
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        font = tkfont.Font(font=(FONT, 9))
+        labels = [self._preset_label(i) for i in range(len(rows))]
+        want = max(font.measure(t) for t in labels) + 48
+        x = self.btn_preset.winfo_rootx()
+        width = max(270, min(want, 470, self.winfo_screenwidth() - x - 24))
+
+        inner = tk.Frame(win, bg=PANEL2)
+        inner.pack(fill="both", expand=True, padx=1, pady=1)
+        lb = tk.Listbox(inner, bg=PANEL2, fg=FG, selectbackground="#1B3A55",
+                        selectforeground="#FFFFFF", activestyle="none",
+                        highlightthickness=0, relief="flat", bd=0,
+                        font=(FONT, 9), exportselection=False)
+        if len(rows) > 11:
+            sb = ttk.Scrollbar(inner, orient="vertical", command=lb.yview)
+            sb.pack(side="right", fill="y")
+            lb.configure(yscrollcommand=sb.set)
+        lb.pack(side="left", fill="both", expand=True)
+        for t in labels:
+            lb.insert("end", self._fit_text(font, t, width - 36))
+        lb.selection_set(self._preset_index)
+        lb.activate(self._preset_index)
+        lb.see(self._preset_index)
+
+        # 先量出一行的真实像素高度，再定窗口高度，避免底下留一大片空白。
+        # 窗口还没映射时 bbox() 返回 None，退回用 reqheight 差分量行高。
+        lb.update_idletasks()
+        row_h = 0
+        try:
+            box = lb.bbox(0)
+            if box:
+                row_h = box[3]
+        except tk.TclError:
+            row_h = 0
+        if not row_h:
+            lb.configure(height=1)
+            lb.update_idletasks()
+            h1 = lb.winfo_reqheight()
+            lb.configure(height=2)
+            lb.update_idletasks()
+            row_h = max(8, lb.winfo_reqheight() - h1)
+            lb.configure(height=len(rows))
+        height = min(len(rows), 11) * row_h + 8
+        y = self.btn_preset.winfo_rooty() + self.btn_preset.winfo_height() + 3
+        if y + height > self.winfo_screenheight() - 60:
+            y = max(24, self.btn_preset.winfo_rooty() - height - 3)
+        win.geometry(f"{width}x{height}+{x}+{y}")
+
+        def hover(_e):
+            i = lb.nearest(_e.y)
+            if 0 <= i < len(rows):
+                self._preview_preset(i)
+
+        def click(_e):
+            i = lb.nearest(_e.y)
+            if 0 <= i < len(rows):
+                self._preset_pick(i)
+            self._close_preset_popup()
+
+        def dbl(_e):
+            i = lb.nearest(_e.y)
+            if 0 <= i < len(rows):
+                self._preset_pick(i, load=True)
+            self._close_preset_popup()
+
+        lb.bind("<Motion>", hover)
+        lb.bind("<ButtonRelease-1>", click)
+        lb.bind("<Double-Button-1>", dbl)
+        lb.bind("<Escape>", lambda _e: self._close_preset_popup())
+        lb.bind("<Return>", lambda _e: (self._preset_pick(lb.curselection()[0]
+                                                        if lb.curselection() else -1,
+                                                        load=True),
+                                        self._close_preset_popup()))
+        win.bind("<Escape>", lambda _e: self._close_preset_popup())
+        self._preset_pop = win
+        if not self._preset_bound:      # 只绑一次，否则每次开弹层都会叠一个回调
+            self.bind("<Button-1>", self._preset_outside, add="+")
+            self._preset_bound = True
+        win.deiconify()
+        try:
+            win.focus_force()
+            lb.focus_set()
+        except tk.TclError:
+            pass
+
+    def _preset_outside(self, event) -> None:
+        if self._preset_pop is None:
+            return
+        try:
+            w = self.winfo_containing(event.x_root, event.y_root)
+        except Exception:
+            w = None
+        node = w
+        while node is not None:
+            if node is self._preset_pop:
+                return
+            if node is self.btn_preset:
+                return          # 交给按钮自己的 toggle 关，避免开了又关
+            node = getattr(node, "master", None)
+        self._close_preset_popup()
+
+    def _close_preset_popup(self) -> None:
+        win = self._preset_pop
+        self._preset_pop = None
+        if win is not None:
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+        if hasattr(self, "lbl_preset_name"):
+            self._show_preset_hint()
+
+    def _preview_preset(self, i: int) -> None:
+        if not (0 <= i < len(self._preset_rows)):
+            return
+        row = self._preset_rows[i]
+        self.lbl_preset_name.configure(text=self._preset_label(i))
+        self.lbl_preset.configure(text=(row.summary or ""))
+
+    def _preset_pick(self, i: int, load: bool = False) -> None:
+        if not (0 <= i < len(self._preset_rows)):
+            return
+        self._preset_index = i
+        self._show_preset_hint()
+        if load:
+            self.load_preset()
+
+    def _on_tab_change(self, _idx: int) -> None:
+        self._close_preset_popup()
+
+    # ---------------------------------------------------------------- 预设动作
+    def load_preset(self) -> None:
+        row = self._current_preset()
+        if row is None:
+            return
         if not messagebox.askyesno(
                 "载入预设",
                 "会用这个预设替换当前编辑的内容（未保存的改动会丢）。继续？",
                 parent=self):
             return
-        cfg = presets.build(key)
+        cfg = presets.build(row.key)
         if cfg is None:
+            messagebox.showerror("载入失败", "这个预设读不出来，文件可能已损坏。", parent=self)
             return
         cfg.name = profiles.unique_name(cfg.name)
         self.path = None
         self._install_cfg(cfg)
         self._update_path_label()
-        self.log("ok", f"已载入预设：{cfg.name}（记得点「保存」另存为档案）")
+        self.log("ok", f"已载入预设：{row.name}（记得点「保存」另存为档案）")
+
+    def preset_save_as(self) -> None:
+        """把当前这套配置存成「我的预设」，下次开机还在。"""
+        name = simpledialog.askstring(
+            "存为我的预设", "给这个预设起个名字（会出现在「预设模板」列表里）：",
+            initialvalue=(self.cfg.name or "我的预设").strip(), parent=self)
+        if not name:
+            return
+        try:
+            key = presets.save_user(self.cfg, name)
+        except ValueError as ex:
+            messagebox.showwarning("换个名字", str(ex), parent=self)
+            return
+        except Exception as ex:  # noqa: BLE001 - 存盘失败要给用户看原因
+            messagebox.showerror("存不了", f"写预设文件失败：{ex}", parent=self)
+            return
+        self._refresh_presets(select_key=key)
+        self.log("ok", f"已存为我的预设「{name.strip()}」，可在预设列表里随时载入")
+
+    def preset_delete(self) -> None:
+        row = self._current_preset()
+        if row is None or not row.user:
+            messagebox.showinfo("不能删", "内置预设删不掉——它写在程序里，下次升级还会回来。\n"
+                                    "只有「★ 我的预设」可以删除。", parent=self)
+            return
+        if not messagebox.askyesno("删除预设", f"删除「{row.name}」？删了就找不回来了。",
+                                   parent=self):
+            return
+        if not presets.delete_user(row.key):
+            messagebox.showerror("删不掉", "这个预设文件删不掉，可能正被别的程序占用。", parent=self)
+            return
+        keep = max(0, self._preset_index - 1)
+        self._refresh_presets(index=keep)
+        self.log("warn", f"已删除预设「{row.name}」")
 
     # ================================================================== 步骤
     def _refresh_tree(self) -> None:
@@ -2327,6 +2585,7 @@ class App(tk.Tk):
     def start_run(self) -> None:
         if self.engine.running:
             return
+        self._close_preset_popup()
         self._apply_all()
         if not [s for s in self.cfg.steps if s.enabled]:
             messagebox.showwarning("没有步骤", "至少启用一步才能开始。", parent=self)
@@ -2454,7 +2713,7 @@ HELP_TEXT = """DeltaSniper 使用说明
 
 ────────────────────────────────
 第一次用（3 分钟）
-1. 左边挑一个预设（三角洲抢购 / 变绿就点 / 弹窗自动确认…），点「载入这个预设」。
+1. 左边点「浏览预设」挑一个（三角洲抢购 / 变绿就点 / 弹窗自动确认…），点「载入」。
 2. 切到「步骤编辑」：
    · 「框选区域」——把要盯的那块框出来（越紧越快，扣住按钮即可）。
    · 「屏幕取点」——点一下真正要点的位置。
@@ -2493,6 +2752,13 @@ HELP_TEXT = """DeltaSniper 使用说明
 4. 生成的都是「立刻命中」步骤，动作之间的时间差自动写进「动作后等待」，
    所以回放节奏和你手做的一样。想改节奏就改那一步的等待秒数。
 注意：录制只认时间和坐标，不看画面。需要「等按钮变绿再点」的抢购流程别用它。
+
+────────────────────────────────
+预设不够用？存成自己的
+· 调好一套配置（步骤、区域、阈值、安全阀都算）后，点预设卡片里的「另存为预设」。
+· 它会带 ★ 出现在同一个列表里，下次开机还在；选中带 ★ 的项，删除按钮才可点。
+· 内置预设写在程序里，删掉升级后还会回来，所以对它们删除是灰的——
+  要改就「另存为预设」出一份自己的，在那份上改。
 
 ────────────────────────────────
 安全（重要）

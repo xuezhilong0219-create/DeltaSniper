@@ -83,8 +83,9 @@ def show_list() -> int:
     if not profiles.list_profiles():
         print("  （空）")
     print("\n预设：")
-    for p in presets.PRESETS:
-        print(f"  {p.key:<16} {p.name:<18} [{p.category}]  {p.summary[:40]}")
+    for p in presets.all_presets():
+        star = "★ " if p.user else "  "
+        print(f"  {p.key:<16} {star}{p.name:<16} [{p.category}]  {p.summary[:40]}")
     return 0
 
 

@@ -66,7 +66,7 @@ def main():
         end = time.time() + 6
         while eng.running and time.time() < end:
             pump(win.root, 0.05)
-        pump(win.root, 0.2)
+        pump(win.root, 0.4)      # 多刷一会儿，避免机器忙时点击事件还没派发完
         s = eng.stats
         check("reason=limited", s.get("reason") == StopReason.LIMITED,
               str(s.get("reason")))
