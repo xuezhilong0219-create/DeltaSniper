@@ -1,0 +1,10 @@
+# 必需
+numpy>=1.24
+opencv-python>=4.8
+Pillow>=9.5
+
+# 可选（按需装，缺了对应功能会给出提示，不影响其它功能）
+#   OCR 识字判定：系统自带 Windows.Media.Ocr 封装
+winsdk>=1.0.0b10
+#   录制回放（录制鼠标键盘）
+pynput>=1.7.6
