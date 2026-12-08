@@ -1852,6 +1852,8 @@ class App(tk.Tk):
                 self._preset_pick(i, load=True)
             self._close_preset_popup()
 
+        lb.bind("<MouseWheel>", lambda e: (lb.yview_scroll(-1 if e.delta > 0 else 1, "units"),
+                                           "break")[1])
         lb.bind("<Motion>", hover)
         lb.bind("<ButtonRelease-1>", click)
         lb.bind("<Double-Button-1>", dbl)
@@ -1864,6 +1866,7 @@ class App(tk.Tk):
         self._preset_pop = win
         if not self._preset_bound:      # 只绑一次，否则每次开弹层都会叠一个回调
             self.bind("<Button-1>", self._preset_outside, add="+")
+            self.bind("<Configure>", self._preset_window_moved, add="+")
             self._preset_bound = True
         win.deiconify()
         try:
@@ -1871,6 +1874,11 @@ class App(tk.Tk):
             lb.focus_set()
         except tk.TclError:
             pass
+
+    def _preset_window_moved(self, event) -> None:
+        """主窗口被拖动/缩放时，弹层还钉在旧位置，直接收起来。"""
+        if event.widget is self and self._preset_pop is not None:
+            self._close_preset_popup()
 
     def _preset_outside(self, event) -> None:
         if self._preset_pop is None:
