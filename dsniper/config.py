@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -26,6 +27,7 @@ CONFIG_PATH = os.path.join(HOME_DIR, "config.json")   # 兼容 v1
 PROFILE_DIR = os.path.join(HOME_DIR, "profiles")
 TEMPLATE_DIR = os.path.join(HOME_DIR, "templates")
 PRESET_DIR = os.path.join(HOME_DIR, "presets")   # 用户自己存的预设
+ASSETS_DIR_NAME = "assets"   # 档案目录内随档案一起打包的模板/基准图
 VERSION = 2
 
 MODES = ("green", "color", "point", "template", "diff", "bright", "text", "always")
@@ -285,7 +287,9 @@ class Config:
     # ------------------------------------------------------------------
     def save(self, path: str | None = None) -> str:
         path = path or os.path.join(PROFILE_DIR, safe_filename(self.name) + ".json")
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        profile_dir = os.path.dirname(os.path.abspath(path))
+        pack_assets(self, profile_dir)
+        os.makedirs(profile_dir, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(self.to_dict(), f, ensure_ascii=False, indent=2)
         return path
@@ -295,7 +299,9 @@ class Config:
         path = path or CONFIG_PATH
         try:
             with open(path, "r", encoding="utf-8") as f:
-                return cls.from_dict(json.load(f))
+                cfg = cls.from_dict(json.load(f))
+            resolve_assets(cfg, os.path.dirname(os.path.abspath(path)))
+            return cfg
         except Exception:
             return cls.default()
 
@@ -334,3 +340,130 @@ def ensure_dirs() -> None:
             os.makedirs(d, exist_ok=True)
         except Exception:
             pass
+
+
+# ------------------------------------------------------------------ 资产打包
+def _safe_asset_name(path: str) -> str:
+    base = safe_filename(os.path.splitext(os.path.basename(path))[0]) or "asset"
+    ext = os.path.splitext(path)[1].lower() or ".png"
+    return base + ext
+
+
+def pack_assets(cfg: Config, profile_dir: str) -> None:
+    """把模板图 / 基准图复制到档案目录的 assets/，步骤里改写为相对路径。
+
+    这样档案（JSON + assets/）拷给别人或换机后，图片不会跟着绝对路径丢失。
+    指向不存在文件的引用保留原值，交给启动体检报出来。
+    """
+    os.makedirs(profile_dir, exist_ok=True)
+    assets_dir = os.path.join(profile_dir, ASSETS_DIR_NAME)
+    used: dict[str, int] = {}
+    for s in cfg.steps:
+        for attr in ("template", "reference"):
+            ref = getattr(s, attr) or ""
+            if not ref:
+                continue
+            if os.path.isabs(ref):
+                if not os.path.exists(ref):
+                    continue
+                os.makedirs(assets_dir, exist_ok=True)
+                name = _safe_asset_name(ref)
+                # 同目录下重名时加序号，避免互相覆盖
+                n = used.get(name, 0) + 1
+                used[name] = n
+                if n > 1:
+                    stem, ext = os.path.splitext(name)
+                    name = f"{stem}-{n}{ext}"
+                dst = os.path.join(assets_dir, name)
+                try:
+                    shutil.copy2(ref, dst)
+                except Exception:
+                    continue
+                setattr(s, attr, f"{ASSETS_DIR_NAME}/{name}")
+            # 已经是相对路径就保持原样
+
+
+def resolve_assets(cfg: Config, profile_dir: str) -> None:
+    """把 JSON 里的相对路径解析成运行时可用的绝对路径（兼容旧绝对路径）。"""
+    for s in cfg.steps:
+        for attr in ("template", "reference"):
+            ref = getattr(s, attr) or ""
+            if not ref or os.path.isabs(ref):
+                continue
+            cand = os.path.join(profile_dir, ref)
+            if os.path.exists(cand):
+                setattr(s, attr, cand)
+
+
+# ------------------------------------------------------------------ 启动体检
+@dataclass
+class Issue:
+    level: str          # error = 拦截启动；warn = 允许继续并提醒
+    step: int           # 步骤序号（0 起），-1 表示全局问题
+    message: str
+    hint: str = ""
+
+
+def _screen_xy() -> tuple[int, int]:
+    try:
+        from . import winapi
+        return winapi.screen_size()
+    except Exception:
+        return 0, 0
+
+
+def validate(cfg: Config, screen: tuple[int, int] | None = None) -> list[Issue]:
+    """启动前体检：返回 error / warn 清单。error 应拦截启动。"""
+    issues: list[Issue] = []
+    if not cfg.steps:
+        issues.append(Issue("error", -1, "档案里还没有任何步骤",
+                            "点「新增步骤」，或从内置预设先载入一套"))
+        return issues
+    enabled = [s for s in cfg.steps if s.enabled]
+    if not enabled:
+        issues.append(Issue("error", -1, "所有步骤都被停用了",
+                            "在步骤列表里把要用的步骤勾选启用"))
+        return issues
+
+    sw, sh = screen if screen else _screen_xy()
+    click_like = ("click", "double", "right", "move", "drag")
+    for i, s in enumerate(cfg.steps):
+        if not s.enabled:
+            continue
+        x, y, w, h = s.rect()
+        if w <= 0 or h <= 0:
+            issues.append(Issue("error", i, f"步骤「{s.name}」区域宽高无效",
+                                "用「框选区域」重新圈一块区域"))
+        elif sw and (x < 0 or y < 0 or x + w > sw or y + h > sh):
+            issues.append(Issue("warn", i, f"步骤「{s.name}」区域可能在屏幕外",
+                                "核对区域坐标，或重新框选"))
+
+        if s.action in click_like:
+            px, py = s.point_xy()
+            if sw and (px < 0 or py < 0 or px > sw or py > sh):
+                issues.append(Issue("error", i,
+                                    f"步骤「{s.name}」动作点在屏幕外 ({px},{py})",
+                                    "用「屏幕取点」重新点一下要按的位置"))
+
+        if s.mode == "template":
+            if not s.template:
+                issues.append(Issue("error", i, f"步骤「{s.name}」还没选模板图片",
+                                    "截一张目标小图，或用「截取模板」"))
+            elif not os.path.exists(s.template):
+                issues.append(Issue("error", i,
+                                    f"步骤「{s.name}」模板图读不到：{s.template}",
+                                    "重新选择或截取模板图片"))
+        if s.mode == "text" and not (s.text_pattern or "").strip():
+            issues.append(Issue("error", i, f"步骤「{s.name}」还没填要识别的文字/数字",
+                                "填写要匹配的文字，或换成其他判定方式"))
+        if s.mode == "diff" and s.reference and not os.path.exists(s.reference):
+            issues.append(Issue("warn", i,
+                                f"步骤「{s.name}」基准图读不到：{s.reference}",
+                                "重新设定基准画面"))
+        if s.action == "key" and not (s.keys or "").strip():
+            issues.append(Issue("error", i, f"步骤「{s.name}」还没填按键",
+                                "如 enter、ctrl+v"))
+        if s.action == "drag" and len(s.drag_to) < 2:
+            issues.append(Issue("error", i, f"步骤「{s.name}」拖拽还没设终点",
+                                "用「屏幕取点」选择拖拽终点"))
+    return issues

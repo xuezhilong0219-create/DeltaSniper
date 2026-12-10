@@ -171,39 +171,92 @@ class SniperEngine:
     def _bind_window(self, cfg: Config, step: Step | None = None) -> int:
         """决定抓图绑哪个窗口。返回 hwnd（0 = 走屏幕抓图）。
 
-        auto 模式：能拿到目标窗口且校验通过就用窗口直抓（快 18 倍）。
-        显式 screen：永远屏幕抓图（兼容特殊渲染的游戏）。
+        三种来源，越靠前越可信：
+          1. 设置里写了目标标题 —— 用户点名了，按标题找；
+          2. 监视区域中心点下面那个窗口（WindowFromPoint）—— 最准的默认；
+          3. 前台窗口 —— 只在上面两条都拿不到时兜底。
+        后两种属于「猜」，所以猜完还要复核一次：区域中心点必须真的落在这个
+        窗口上，否则说明它被别的窗口盖着（最常见：用户点完「开始」没切走，
+        前台还是本程序），这时宁可退回屏幕抓图，也不去抓别人的画面。
         """
         mode = (getattr(cfg, "capture_mode", "auto") or "auto").lower()
         if mode == "screen":
             self.capture_note = "屏幕抓图（已在设置里指定）"
             return 0
-        hwnd = 0
+        probe_region = step.rect() if step is not None else (0, 0, 200, 80)
         want = (getattr(cfg, "target_title", "") or "").strip()
-        if want:
-            hwnd = winapi.find_window(want) or 0
+        explicit = bool(want)
+        if explicit:
+            hwnd, tier = (winapi.find_window(want) or 0), "title"
             if not hwnd:
                 self.log("warn", f"没找到标题含「{want}」的窗口，改用屏幕抓图")
                 self.capture_note = "屏幕抓图（找不到目标窗口）"
                 return 0
-        if not hwnd:
-            fg = winapi.foreground_hwnd()
-            title = winapi.window_title(fg) if fg else ""
-            if fg and APP_TITLE.lower() not in (title or "").lower():
-                hwnd = fg
-        if not hwnd:
-            self.capture_note = "屏幕抓图（没有可用窗口）"
-            return 0
-        probe_region = step.rect() if step is not None else (0, 0, 200, 80)
+        else:
+            hwnd, tier = self._guess_window(probe_region)
+            if not hwnd:
+                self.capture_note = "屏幕抓图（没有可用窗口）"
+                return 0
         ok, note = capture.probe_window(self._to_client(probe_region, hwnd), hwnd)
         if not ok:
             self.log("info", f"窗口直抓不可用（{note}），用屏幕抓图")
             self.capture_note = f"屏幕抓图（{note}）"
             return 0
+        # 猜来的窗口要复核归属：点名的窗口不用（用户可能故意让它在别的窗口后面）
+        if not explicit and tier != "scan" and not self._owns_region(hwnd, probe_region):
+            self.log("info", "监视区域其实不在猜到的窗口上（被别的窗口盖住了），"
+                             "改用屏幕抓图；想强制走窗口直抓就在「设置」里填目标窗口标题")
+            self.capture_note = "屏幕抓图（监视区域被别的窗口盖住）"
+            return 0
         self.capture_note = f"窗口直抓 · {note}"
         self._win_origin = capture.client_origin(hwnd)
         self.log("info", f"抓图走窗口 DC：{note}（比屏幕抓图快约 18 倍）")
         return int(hwnd)
+
+    def _guess_window(self, region) -> tuple[int, str]:
+        """不填目标标题时，猜一个最可能是"要盯的那个程序"的窗口。
+
+        返回 (hwnd, 来源)，来源用于决定要不要复核归属：
+          "point" —— 监视区域中心点下面的窗口（最可信）
+          "fg"    —— 前台窗口
+          "scan"  —— 遍历可见窗口里面积最大、且把监视区域整个盖住的那个
+        """
+        x, y, w, h = (int(v) for v in region)
+        cx, cy = x + w // 2, y + h // 2
+        for src, cand in (("point", winapi.window_from_point(cx, cy)),
+                          ("fg", winapi.foreground_hwnd())):
+            top = capture.root_window(cand) if cand else 0
+            if not top or not winapi.is_visible(top):
+                continue
+            if winapi.is_desktop_window(top):
+                continue
+            if APP_TITLE.lower() in (winapi.window_title(top) or "").lower():
+                continue
+            return top, src
+        # 兜底：找那个把监视区域整个包住的大窗口（例如游戏被本程序盖住了）
+        best, best_area = 0, 0
+        for item in winapi.list_windows(min_size=80):
+            top = int(item.get("hwnd") or 0)
+            if not top or winapi.is_desktop_window(top):
+                continue
+            if APP_TITLE.lower() in (item.get("title") or "").lower():
+                continue
+            l, t, r, b = (item.get("rect") or [0, 0, 0, 0])[:4]
+            if l <= x and t <= y and r >= x + w and b >= y + h:
+                area = int(r - l) * int(b - t)
+                if area > best_area:
+                    best, best_area = top, area
+        return best, "scan"
+
+    @staticmethod
+    def _owns_region(hwnd: int, region) -> bool:
+        """监视区域中心点是不是真的落在这个窗口上（而不是被别的窗口盖着）。"""
+        x, y, w, h = (int(v) for v in region)
+        cx, cy = x + w // 2, y + h // 2
+        hit = winapi.window_from_point(cx, cy)
+        if not hit:
+            return True                      # 读不到就不推翻已有判断
+        return capture.root_window(hit) == capture.root_window(int(hwnd))
 
     @staticmethod
     def _to_client(region, hwnd: int) -> tuple[int, int, int, int]:
@@ -413,6 +466,11 @@ class SniperEngine:
                              f"{'命中' if st.ok else '未命中'}｜守候 {st.waited:.3f}s｜"
                              f"抓屏 {st.grabbed}｜注入 {st.clicks}｜峰值 {st.best:.3f}｜"
                              f"响应 {st.react * 1000:.1f}ms")
+        # 收尾：抬起可能按住的鼠标键与修饰键，避免急停后卡键
+        try:
+            inputs.release_all()
+        except Exception:
+            pass
         self.close()
         winapi.release_high_res_timer()
 
@@ -722,6 +780,9 @@ class SniperEngine:
     # ------------------------------------------------------------------ 校验
     def _verify(self, idx: int, step: Step, det, g: Grabber, st: StepStat,
                 cfg: Config) -> None:
+        # 校验补做只对点击类动作：按键 / 打字 / 滚轮重复补做会造成重复输入
+        if step.action not in ("click", "double", "right"):
+            return
         x, y = step.point_xy()
         for i in range(max(0, step.max_retries)):
             time.sleep(max(0.03, step.settle))

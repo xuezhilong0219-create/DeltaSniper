@@ -86,15 +86,17 @@ def _color_click() -> Config:
 def _office_confirm() -> Config:
     return Config(
         name="办公 · 弹窗自动确认", category="办公",
-        description="截一张「确定/是/保存」按钮的小图当模板，弹窗一出现就自动点"
-                    "（或按回车）。适合批量导出、批量打印、软件升级弹窗。",
+        description="盯住弹窗里那个「确定 / 是 / 保存」按钮：按钮一亮（默认按 Windows "
+                    "蓝色高亮按钮配色）就点它。适合批量导出、批量打印、升级弹窗。"
+                    "按钮不是蓝色时，点「取色」重新取一次颜色即可。",
         require_foreground=False, window_keyword="",
         steps=[
-            Step(name="① 弹窗出现 → 点确定",
-                 region=[0, 0, 1920, 1080], mode="template", threshold=0.72,
-                 stride=1, clicks=1, settle=0.2, timeout=0, verify=False,
-                 template="",
-                 note="先把「选择模板图」指向截好的按钮小图；找不到就用「截取模板」。"),
+            Step(name="① 弹窗按钮亮起 → 点确定",
+                 region=[660, 480, 600, 240], mode="color", color=[0, 103, 192],
+                 tol=48, threshold=0.10, stride=2, action="click", clicks=1,
+                 settle=0.2, timeout=0, verify=False, max_retries=4,
+                 note="把区域框到弹窗里那个按钮上；按钮不是蓝色就点「取色」重新取，"
+                      "或把判定换成「找图」再截一张按钮小图。"),
         ])
 
 

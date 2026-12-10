@@ -92,6 +92,8 @@ user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsWindow.argtypes = [wintypes.HWND]
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -173,6 +175,36 @@ def window_class(hwnd: int) -> str:
     buf = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(hwnd, buf, 256)
     return buf.value
+
+
+# 桌面 / 任务栏 / 开始菜单这类"不是应用"的窗口：抓它们的窗口 DC 没有意义，
+# 而且它们会挡在监视区域上面，必须排除掉再找真正的目标窗口。
+_DESKTOP_CLASSES = {
+    "progman", "workerw", "shell_traywnd", "shell_secondarytraywnd",
+    "windows.ui.core.corewindow", "sysshadow", "tasklistthumbnailwnd",
+    "foregroundstaging", "multitaskingviewframe", "xaml_diagnostics",
+    "#32769", "#32768", "desktopwindow",
+}
+
+
+def is_desktop_window(hwnd: int) -> bool:
+    """是不是桌面/任务栏这种"不是应用"的窗口。"""
+    if not hwnd:
+        return True
+    return window_class(hwnd).strip().lower() in _DESKTOP_CLASSES
+
+
+def window_from_point(x: int, y: int) -> int:
+    """屏幕上 (x, y) 那个位置最上层的窗口句柄（0 = 没有）。
+
+    这是"这个区域到底属于哪个窗口"的唯一可靠答案：比"当前前台窗口"准，
+    因为用户框选的位置很可能在别的窗口上（或者自己的界面就是前台）。
+    """
+    try:
+        pt = wintypes.POINT(int(x), int(y))
+        return int(user32.WindowFromPoint(pt) or 0)
+    except Exception:
+        return 0
 
 
 def window_rect(hwnd: int) -> tuple[int, int, int, int]:

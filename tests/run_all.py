@@ -12,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = [
     "test_config.py",
     "test_profiles.py",
+    "test_validate.py",
+    "test_packaging.py",
     "test_vision.py",
     "test_capture.py",
     "test_actions.py",
@@ -22,7 +24,10 @@ TESTS = [
     "test_engine_sequence.py",
     "test_engine_limits.py",
     "test_engine_parallel.py",
+    "test_engine_release.py",
     "test_gui_smoke.py",
+    "test_wizard_smoke.py",
+    "test_presets_ready.py",
 ]
 
 only = sys.argv[1].lower() if len(sys.argv) > 1 else ""

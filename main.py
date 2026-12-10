@@ -41,6 +41,18 @@ def doctor() -> int:
         print("   （空：启动界面会自动生成）")
 
     print()
+    print("── 依赖 ─────────────────────────────────────────")
+    from dsniper import deps
+    for s in deps.status():
+        if s["ok"]:
+            flag = "✓ 就绪"
+        elif s["kind"] == "必需":
+            flag = "✗ 缺失（必需）"
+        else:
+            flag = "· 缺失（可选）"
+        print(f"{s['kind']} {s['package']:<18} {flag}  {s['desc']}")
+
+    print()
     print("── 计时 ─────────────────────────────────────────")
     cfg = Config.default()
     for i, s in enumerate(cfg.steps[:2]):
@@ -108,9 +120,16 @@ def run_headless(name: str | None, dry: bool) -> int:
 
     cfg = _resolve_profile(name) if name else None
     if cfg is None:
-        from dsniper.config import Config
-        cfg = Config.default()
-        print(f"没找到「{name}」，用默认示例跑")
+        print(f"找不到档案或预设「{name}」。可用 --list 查看现有档案与预设。")
+        return 2
+    # 启动前体检：硬性问题直接拒绝启动并写明怎么改
+    from dsniper.config import validate
+    errors = [i for i in validate(cfg) if i.level == "error"]
+    if errors:
+        for i in errors:
+            where = "全局" if i.step < 0 else f"步骤 {i.step + 1}"
+            print(f"[错误] {where}：{i.message}（{i.hint}）")
+        return 2
     if dry:
         cfg.dry_run = True
 

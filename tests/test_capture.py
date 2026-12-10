@@ -10,13 +10,13 @@ from _support import check, done, pump
 
 from dsniper import capture
 from dsniper.config import Config, Step
-from dsniper.engine import SniperEngine
+from dsniper.engine import APP_TITLE, SniperEngine
 
 
 def main():
     import tkinter as tk
     root = tk.Tk()
-    root.title("DeltaSniper测试-绑定目标")
+    root.title("假目标窗口-绑定测试")
     root.geometry("320x200+120+120")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
@@ -106,7 +106,7 @@ def main():
     eng = SniperEngine()
     st = Step(name="绑定", region=[ox + 20, oy + 20, 120, 60], stride=4)
     cfg = Config(name="bind", steps=[st],
-                 target_title="DeltaSniper测试-绑定目标")
+                 target_title="假目标窗口-绑定测试")
     h = eng._bind_window(cfg, st)
     check("按标题找到并绑定窗口", h == hwnd, hex(h) + " / " + hex(hwnd))
     check("说明写明窗口直抓", "窗口直抓" in eng.capture_note, eng.capture_note)
@@ -116,6 +116,35 @@ def main():
     cfg.target_title = "绝对不存在的窗口标题zzz"
     check("找不到目标窗口就回退屏幕", eng._bind_window(cfg, st) == 0, eng.capture_note)
     check("说明了找不到", "找不到" in eng.capture_note, eng.capture_note)
+
+    # 不填目标标题时：按「监视区域中心点下面那个窗口」猜，而不是盲信前台窗口。
+    # 这里 FakeWindow 是 topmost 且盖住了区域中心，所以应当猜到它并复核通过。
+    from dsniper import winapi as wa
+    cx, cy = st.region[0] + st.region[2] // 2, st.region[1] + st.region[3] // 2
+    hit = wa.window_from_point(cx, cy)
+    check("区域中心点能问到窗口", hit > 0, hex(hit))
+    check("问到的就是这块假窗口", capture.root_window(hit) == hwnd,
+          f"{hex(capture.root_window(hit))} / {hex(hwnd)}")
+    check("没有句柄时当作桌面窗口", wa.is_desktop_window(0))
+    check("自己的窗口不会被当成桌面", not wa.is_desktop_window(hwnd), hex(hwnd))
+    shell = wa.find_window("Program Manager") or wa.find_window("任务栏")
+    if shell:
+        check("桌面/任务栏会被识别出来", wa.is_desktop_window(shell),
+              wa.window_class(shell))
+
+    cfg.target_title = ""
+    guess = eng._bind_window(cfg, st)
+    check("不填标题也能猜到这块窗口", guess == hwnd, f"{hex(guess)} {eng.capture_note}")
+    check("猜到的走窗口直抓", "窗口直抓" in eng.capture_note, eng.capture_note)
+    check("归属复核通过", eng._owns_region(hwnd, st.region))
+    check("别的窗口认领不了这块区域", not eng._owns_region(hwnd, [0, 0, 60, 60]))
+
+    # 猜出来的窗口一定不是桌面、也不是本程序自己
+    g, src = eng._guess_window(st.region)
+    check("猜窗口有结果", g > 0, src)
+    check("猜的不是桌面窗口", not wa.is_desktop_window(g), wa.window_class(g))
+    check("猜的不是本程序自己",
+          APP_TITLE.lower() not in (wa.window_title(g) or "").lower(), wa.window_title(g))
     eng.close()
 
     root.destroy()

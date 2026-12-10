@@ -39,6 +39,12 @@ class HotkeyListener:
         self._bindings.append((vk, callback))
         return True
 
+    def set_bindings(self, bindings: list[tuple[str, Callable[[], None]]]) -> None:
+        """清空旧绑定并按新列表重新注册；监听线程保持，不用重开软件。"""
+        self._bindings = []
+        for key_name, cb in bindings:
+            self.register(key_name, cb)
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return

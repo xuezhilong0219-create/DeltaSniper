@@ -18,7 +18,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
-from . import capture, config as cfgmod, hotkeys, picker, presets, profiles, recorder
+from . import capture, config as cfgmod, deps, hotkeys, picker, presets, profiles, recorder
 from . import vision, winapi
 from .config import Config, Step
 from .engine import APP_TITLE, Event, SniperEngine
@@ -78,6 +78,11 @@ class _Check(tk.Frame):
             self.command()
 
     def _sync(self):
+        try:
+            if not self._box.winfo_exists():
+                return
+        except Exception:
+            return
         on = bool(self.var.get())
         self._box.configure(text="\u2611" if on else "\u2610",
                             fg=ACCENT if on else MUTED)
@@ -254,6 +259,9 @@ class App(tk.Tk):
         self._photo = None
         self._ui_path = os.path.join(cfgmod.HOME_DIR, "ui.json")
         self._dirty = False
+        self._show_wizard = self._load_ui_flag("show_wizard", True)
+        self._wiz_step = 0
+        self._wiz_scene = ""
 
         # 录制回放
         self._rec = recorder.Recorder()
@@ -274,6 +282,14 @@ class App(tk.Tk):
                           lambda: self.after(0, self.toggle_record))
         self._hk.start()
 
+        self._refresh_deps()
+        if deps.missing_required():
+            miss = "、".join(s["package"] for s in deps.missing_required())
+            messagebox.showerror(
+                "缺少必需依赖",
+                f"缺少：{miss}\n\n请先在本目录运行：\npip install -r requirements.txt\n"
+                "装好后再启动。可选组件（OCR / 录制）缺失不影响其余功能。",
+                parent=self)
         self.after(120, self._tick)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.log("info", "就绪：左侧挑一个档案或预设，右键开始（F9）")
@@ -369,10 +385,17 @@ class App(tk.Tk):
     def _build(self) -> None:
         self._build_status()          # 先占住底部，窗口再矮也不会把状态栏挤没
         self._build_top()
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True)
-        self._build_left(body)
-        self._build_right(body)
+        self.container = tk.Frame(self, bg=BG)
+        self.container.pack(fill="both", expand=True)
+        self.expert_view = tk.Frame(self.container, bg=BG)
+        self._build_left(self.expert_view)
+        self._build_right(self.expert_view)
+        self.wizard_view = tk.Frame(self.container, bg=BG)
+        self._build_wizard(self.wizard_view)
+        if self._show_wizard:
+            self.show_wizard()
+        else:
+            self.show_expert()
 
     def _build_top(self) -> None:
         top = tk.Frame(self, bg=BG)
@@ -407,6 +430,11 @@ class App(tk.Tk):
                                   highlightthickness=1, highlightbackground=LINE)
         self.lbl_state.pack(side="right", padx=(0, 14))
 
+        # 向导 / 高级模式 切换：勾了「以后不再显示向导」也永远回得来
+        self.btn_mode = ttk.Button(top, text="🧭  新手向导", command=self._toggle_mode)
+        self.btn_mode.pack(side="right", padx=(0, 10))
+        Tooltip(self.btn_mode, "新手向导 ⇄ 高级模式（随时可以来回切）")
+
         self.lbl_screen = tk.Label(top, text="", bg=BG, fg=MUTED, font=(MONO, 8))
         self.lbl_screen.pack(side="right", padx=(0, 18))
 
@@ -417,7 +445,7 @@ class App(tk.Tk):
         left.pack_propagate(False)
 
         # 档案
-        box = self._card(left, "配置档案", sub="Ctrl+S 保存")
+        box = self._card(left, "配置档案", sub="你存的一套配置（可改可存）")
         self.lst_profiles = tk.Listbox(
             box, bg=PANEL2, fg=FG, selectbackground="#1B3A55",
             selectforeground="#FFFFFF", highlightthickness=1,
@@ -446,7 +474,7 @@ class App(tk.Tk):
         Tooltip(b, "把当前设置写回这个档案（Ctrl+S）")
 
         # 预设：自绘下拉（ttk.Combobox 的弹层宽度跟着控件走，长名字必被裁）
-        box = self._card(left, "预设模板")
+        box = self._card(left, "预设模板", sub="现成模板，载入即用")
         self._preset_rows = []
         self._preset_index = 0
         self._preset_pop = None
@@ -574,6 +602,9 @@ class App(tk.Tk):
         self.lbl_step_head.pack(side="left", padx=2)
         self.lbl_step_sub = tk.Label(head, text="", bg=BG, fg=MUTED, font=(FONT, 9))
         self.lbl_step_sub.pack(side="left", padx=10, pady=(3, 0))
+        self.lbl_step_issue = tk.Label(head, text="", bg=BG, fg=WARN, font=(FONT, 9),
+                                       anchor="w")
+        self.lbl_step_issue.pack(side="left", padx=10)
 
         wrap = tk.Frame(page, bg=BG)
         wrap.pack(fill="both", expand=True, pady=(6, 0))
@@ -883,7 +914,8 @@ class App(tk.Tk):
                  font=(FONT, 8)).pack(side="left")
 
         # ---------------- 节奏
-        b = self._section(parent, "③ 节奏与安全（抢购 / 挂机 / 监控）")
+        b = self._collapsible_section(
+            parent, "③ 高级：节奏与安全（抢购 / 挂机 / 监控）")
         self.v_spam = tk.BooleanVar()
         self.v_pre = tk.BooleanVar()
         self.v_preint = tk.StringVar()
@@ -1052,8 +1084,17 @@ class App(tk.Tk):
         ttk.Button(r2, text="环境自检", command=self.self_check).pack(side="left")
         ttk.Button(r2, text="打开日志文件夹", command=self.open_log_dir).pack(side="left", padx=(6, 0))
         ttk.Button(r2, text="打开配置文件夹", command=self.open_home_dir).pack(side="left", padx=6)
-        tk.Label(r2, text="改快捷键后点「保存」再重开软件生效", bg=PANEL, fg=MUTED,
-                 font=(FONT, 8)).pack(side="left", padx=8)
+        self.lbl_deps = tk.Label(r2, text="", bg=PANEL, fg=MUTED, font=(FONT, 8))
+        self.lbl_deps.pack(side="left", padx=8)
+
+    def _refresh_deps(self) -> None:
+        from . import deps
+        miss = deps.missing_required()
+        if miss:
+            self.lbl_deps.configure(
+                text="缺少必需组件：" + "、".join(s["package"] for s in miss), fg=ERR)
+        else:
+            self.lbl_deps.configure(text=deps.summary(), fg=MUTED)
 
     # ------------------------------------------------------------------ 自检
     def self_check(self) -> None:
@@ -1331,6 +1372,581 @@ class App(tk.Tk):
         txt.insert("1.0", HELP_TEXT)
         txt.configure(state="disabled")
 
+    # ================================================================== 向导视图
+    # (key, 标题, 说明, 分组)。分组只影响首屏排版：同组卡片放一起。
+    WIZARD_SCENES = [
+        ("delta_buy", "① 抢购皮肤 / 限量商品",
+         "倒计时一结束、购买按钮变绿就立刻连点抢下，弹窗里的金额按钮也自动点掉。"
+         "三角洲市场就是这一套。", "抢购"),
+        ("delta_multi", "② 同时抢好几件",
+         "一次盯多个商品，谁先解锁就先抢谁。适合多件皮肤、多个刷新点同时挂。", "抢购"),
+        ("green_click", "③ 变绿就点（通用）",
+         "区域里出现绿色按钮就点一下。软件里的「可用 / 确认」按钮也适用。", "通用"),
+        ("color_click", "④ 指定颜色就点",
+         "按钮是蓝 / 黄 / 红等任意颜色时点它。不是绿色的高亮按钮用这个。", "通用"),
+        ("office_confirm", "⑤ 弹窗出现就确认",
+         "弹窗里那个高亮按钮一亮就点下去。适合批量导出、打印、升级弹窗。", "办公"),
+        ("office_key", "⑥ 连按回车过关",
+         "画面一变就按一次回车，连过一串对话框，比一个个点按钮快得多。", "办公"),
+        ("monitor_alert", "⑦ 出现就提醒",
+         "只盯不动手，出现目标就响铃。适合盯库存、排队、报表跑完。", "监控"),
+        ("price_alert", "⑧ 数字到线就提醒",
+         "认屏幕上的数字或文字，到线就响铃。比如「<5」库存少于 5 件时提醒。", "监控"),
+        ("idle_click", "⑨ 挂机连点",
+         "不判断画面，定时一直点。适合挂机收菜、重复点技能。", "游戏"),
+        ("recorded_flow", "⑩ 录一遍流程",
+         "手动操作一遍，自动生成可回放步骤。适合固定顺序的办公重复操作。", "通用"),
+    ]
+
+    def show_wizard(self) -> None:
+        self.expert_view.pack_forget()
+        self.wizard_view.pack(fill="both", expand=True)
+        self._wiz_render_home()
+        self._sync_mode_button()
+        self.lbl_status.configure(text="向导模式：跟着步骤走，拿不准就用默认值", fg=MUTED)
+
+    def show_expert(self) -> None:
+        self.wizard_view.pack_forget()
+        self.expert_view.pack(fill="both", expand=True)
+        self._sync_mode_button()
+        self.lbl_status.configure(text="高级模式：所有参数都能改", fg=MUTED)
+
+    def _sync_mode_button(self) -> None:
+        b = getattr(self, "btn_mode", None)
+        view = getattr(self, "wizard_view", None)
+        if b is None or view is None:
+            return
+        try:
+            on = bool(view.winfo_manager())
+            b.configure(text="⚙  高级模式" if on else "🧭  新手向导")
+        except Exception:
+            pass
+
+    def _toggle_mode(self) -> None:
+        view = getattr(self, "wizard_view", None)
+        if view is not None and view.winfo_manager():
+            self.show_expert()
+        else:
+            self.show_wizard()
+
+    def _build_wizard(self, parent) -> None:
+        self.wiz_body = tk.Frame(parent, bg=BG)
+        self.wiz_body.pack(fill="both", expand=True)
+
+    def _wiz_clear(self) -> None:
+        for w in self.wiz_body.winfo_children():
+            w.destroy()
+        # 向导页可能带自己的滚动画布，销毁后要把它从滚轮列表里摘掉
+        if getattr(self, "_canvases", None):
+            alive = []
+            for c in self._canvases:
+                try:
+                    if c.winfo_exists():
+                        alive.append(c)
+                except Exception:
+                    pass
+            self._canvases = alive
+
+    def _wiz_render_home(self) -> None:
+        self._wiz_clear()
+        head = tk.Frame(self.wiz_body, bg=BG)
+        head.pack(fill="x", padx=28, pady=(22, 4))
+        tk.Label(head, text="想让它帮你做什么？", bg=BG, fg=FG,
+                 font=(FONT, 18, "bold")).pack(anchor="w")
+        tk.Label(head,
+                 text="选一个最接近的场景，跟着一步步点就行；拿不准就选第一个「抢购」。",
+                 bg=BG, fg=MUTED, font=(FONT, 10)).pack(anchor="w", pady=(4, 0))
+
+        # 卡片多到一屏放不下时能滚：画布 + 内嵌 Frame
+        wrap = tk.Frame(self.wiz_body, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=(20, 8), pady=(10, 0))
+        canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        grid = tk.Frame(canvas, bg=BG)
+        win = canvas.create_window((0, 0), window=grid, anchor="nw")
+
+        def _fit(_e=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.itemconfigure(win, width=canvas.winfo_width())
+
+        grid.bind("<Configure>", _fit)
+        canvas.bind("<Configure>", _fit)
+        if not hasattr(self, "_canvases"):
+            self._canvases = []
+        self._canvases.append(canvas)
+
+        # 按分组排：抢购 → 通用 → 办公 → 监控 → 游戏，每组前加一条小标题
+        groups: list[tuple[str, list[tuple[str, str, str, str]]]] = []
+        for key, title, desc, group in self.WIZARD_SCENES:
+            for g, items in groups:
+                if g == group:
+                    items.append((key, title, desc, group))
+                    break
+            else:
+                groups.append((group, [(key, title, desc, group)]))
+        order = {"抢购": 0, "通用": 1, "办公": 2, "监控": 3, "游戏": 4}
+        groups.sort(key=lambda g: order.get(g[0], 9))
+
+        row = 0
+        for gname, items in groups:
+            gbar = tk.Frame(grid, bg=BG)
+            gbar.grid(row=row, column=0, columnspan=3, sticky="we",
+                      padx=8, pady=(6, 2))
+            tk.Frame(gbar, bg=ACCENT, width=3, height=11).pack(side="left", pady=1)
+            tk.Label(gbar, text=gname, bg=BG, fg=MUTED,
+                     font=(FONT, 9, "bold")).pack(side="left", padx=(7, 0))
+            row += 1
+            for i, (key, title, desc, group) in enumerate(items):
+                c = i % 3
+                if c == 0 and i:
+                    row += 1
+                card = tk.Frame(grid, bg=PANEL, highlightthickness=1,
+                                highlightbackground=LINE, padx=14, pady=12)
+                card.grid(row=row, column=c, sticky="nsew", padx=8, pady=6)
+                grid.columnconfigure(c, weight=1)
+                tk.Label(card, text=title, bg=PANEL, fg=FG,
+                         font=(FONT, 11, "bold")).pack(anchor="w")
+                tk.Label(card, text=desc, bg=PANEL, fg=MUTED, font=(FONT, 9),
+                         justify="left", wraplength=352).pack(anchor="w", pady=(6, 0))
+                preset = presets.get(key)
+                if preset is not None:
+                    tk.Label(card, text=f"预设：{preset.name}", bg=PANEL,
+                             fg=ACCENT, font=(FONT, 8)).pack(anchor="w",
+                                                             pady=(8, 0))
+                card.bind("<Button-1>", lambda _e, k=key: self._wizard_pick_scene(k))
+                for child in card.winfo_children():
+                    child.bind("<Button-1>",
+                               lambda _e, k=key: self._wizard_pick_scene(k))
+            row += 1
+
+        foot = tk.Frame(self.wiz_body, bg=BG)
+        foot.pack(fill="x", padx=28, pady=(6, 16))
+        ttk.Button(foot, text="我自己来，进入高级模式",
+                   command=self.show_expert).pack(side="right")
+        self._wiz_no_more = tk.BooleanVar(value=not self._show_wizard)
+        tk.Checkbutton(foot, text="以后不再显示向导（顶栏「🧭 新手向导」随时能回来）",
+                       variable=self._wiz_no_more,
+                       bg=BG, fg=MUTED, selectcolor=PANEL2, font=(FONT, 9),
+                       command=self._on_wiz_no_more).pack(side="left")
+
+    def _on_wiz_no_more(self) -> None:
+        self._save_ui_flag("show_wizard", not self._wiz_no_more.get())
+
+    def _wizard_pick_scene(self, key: str) -> None:
+        self._apply_all()
+        cfg = presets.build(key)
+        if cfg is None:
+            return
+        cfg.name = profiles.unique_name(cfg.name)
+        self.path = None
+        self._install_cfg(cfg)
+        self._wiz_scene = key
+        self._wiz_step = 0
+        self._wiz_render_steps()
+
+    def _wiz_steps(self) -> list[int]:
+        """当前场景对应的向导步骤序列（0 准备 / 1 框选 / 2 落点 / 3 探测 / 4 完成 / 9 录制）。"""
+        if self._wiz_scene == "recorded_flow":
+            return [0, 9]
+        first = self.cfg.steps[0] if self.cfg.steps else None
+        if first is not None and first.action == "alert":
+            return [0, 1, 3, 4]
+        return [0, 1, 2, 3, 4]
+
+    def _wiz_render_steps(self) -> None:
+        self._wiz_clear()
+        steps = self._wiz_steps()
+        self._wiz_step = max(0, min(self._wiz_step, len(steps) - 1))
+        cur = steps[self._wiz_step]
+
+        head = tk.Frame(self.wiz_body, bg=BG)
+        head.pack(fill="x", padx=28, pady=(22, 4))
+        tk.Button(head, text="← 换个场景", bg=BG, fg=MUTED, relief="flat",
+                  activebackground=BG, activeforeground=MUTED,
+                  command=self._wiz_render_home).pack(side="left")
+        tk.Label(head, text=f"第 {self._wiz_step + 1} 步 / 共 {len(steps)} 步",
+                 bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="right")
+
+        body = tk.Frame(self.wiz_body, bg=BG)
+        body.pack(fill="both", expand=True, padx=28, pady=8)
+        self._wiz_step_body = body
+        self._wiz_step_content(body, cur)
+
+        foot = tk.Frame(self.wiz_body, bg=BG)
+        foot.pack(fill="x", padx=28, pady=(6, 18))
+        if self._wiz_step > 0:
+            ttk.Button(foot, text="← 上一步", command=self._wiz_back).pack(side="left")
+        if self._wiz_step < len(steps) - 1:
+            ttk.Button(foot, text="下一步 →", style="Primary.TButton",
+                       command=self._wiz_next).pack(side="right")
+
+    def _wiz_step_content(self, body: tk.Frame, step: int) -> None:
+        if step == 0:
+            self._wiz_step_prepare(body)
+        elif step == 1:
+            self._wiz_step_region(body)
+        elif step == 2:
+            self._wiz_point(body)
+        elif step == 3:
+            self._wiz_probe(body)
+        elif step == 4:
+            self._wiz_step_done(body)
+        elif step == 9:
+            self._wiz_step_record(body)
+
+    def _wiz_title(self, body: tk.Frame, title: str, desc: str) -> None:
+        tk.Label(body, text=title, bg=BG, fg=FG, font=(FONT, 15, "bold")).pack(anchor="w")
+        tk.Label(body, text=desc, bg=BG, fg=MUTED, font=(FONT, 10),
+                 justify="left", wraplength=780).pack(anchor="w", pady=(6, 0))
+
+    def _wiz_tip(self, body: tk.Frame, title: str, lines) -> None:
+        """每一步底部那块「为什么 / 怎么做 / 做完什么样」的说明卡。
+
+        向导只有按钮是不够的——新手不知道自己做得对不对。这里把判断标准写出来，
+        用户照着念一遍就能确认自己这步做对了没有。
+        """
+        box = tk.Frame(body, bg=PANEL, highlightthickness=1,
+                       highlightbackground=LINE, padx=14, pady=12)
+        box.pack(fill="x", pady=(20, 0))
+        tk.Label(box, text=title, bg=PANEL, fg=FG,
+                 font=(FONT, 10, "bold")).pack(anchor="w")
+        for line in lines:
+            tk.Label(box, text=line, bg=PANEL, fg=MUTED, font=(FONT, 9),
+                     justify="left", wraplength=860).pack(anchor="w", pady=(4, 0))
+
+    def _wiz_scene_info(self) -> tuple[str, str]:
+        """当前场景的（标题, 说明），给第 1 步做「你在配什么」的回顾。"""
+        for key, title, desc, _group in self.WIZARD_SCENES:
+            if key == self._wiz_scene:
+                return title, desc
+        return "", ""
+
+    def _wiz_step_prepare(self, body: tk.Frame) -> None:
+        title, desc = self._wiz_scene_info()
+        if title:
+            box = tk.Frame(body, bg=BG)
+            box.pack(fill="x", pady=(0, 4))
+            tk.Label(box, text=f"你选的是：{title}", bg=BG, fg=ACCENT,
+                     font=(FONT, 10, "bold")).pack(anchor="w")
+            tk.Label(box, text=desc, bg=BG, fg=MUTED, font=(FONT, 9),
+                     justify="left", wraplength=780).pack(anchor="w", pady=(2, 0))
+            tk.Frame(body, bg=LINE, height=1).pack(fill="x", pady=(12, 0))
+        self._wiz_title(body, "第 1 步：把要盯的程序切到前台",
+                        "切到你要自动化的那个窗口（游戏 / 软件），让它显示在最前面，再点下面的按钮。\n"
+                        "这一步可以跳过：不选就按「开始那一刻的前台窗口」来。")
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(16, 0))
+        ttk.Button(row, text="选择目标窗口", command=self.choose_target_window).pack(side="left")
+        tk.Label(row, textvariable=self.v_target, bg=BG, fg=ACCENT,
+                 font=(FONT, 9)).pack(side="left", padx=(12, 0))
+        self._wiz_tip(body, "这一步在干什么？", [
+            "· 绑定窗口后，截图直接从那个窗口拿，不再等屏幕刷新 —— 抢购能快 10 倍以上。",
+            "· 窗口被别的窗口挡住、被拖到别的位置，也照样能抓到、坐标也跟着走。",
+            "· 右边显示「(未选择)」也没关系，直接点「下一步」。",
+        ])
+
+    def _wiz_step_region(self, body: tk.Frame) -> None:
+        self._wiz_title(body, "框出要盯的那块地方",
+                        "点下面的按钮，在屏幕上拖一个框，圈住按钮 / 数字 / 提示那块。\n"
+                        "框越紧，判定越快越准。")
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(16, 0))
+        ttk.Button(row, text="框选区域", command=self.pick_region).pack(side="left")
+        self.lbl_wiz_region = tk.Label(row, text="", bg=BG, fg=ACCENT, font=(MONO, 9))
+        self.lbl_wiz_region.pack(side="left", padx=(12, 0))
+        self.after(100, self._wiz_refresh_region)
+        self._wiz_tip(body, "框多大合适？", [
+            "· 只圈「会变的那一小块」：按钮本体、倒计时数字、提示条，别把整屏圈进去。",
+            "· 区域越小判定越快（1 毫秒级），也不容易被旁边的动画干扰。",
+            "· 框完看右边那行数字：宽高都在 20 以上、且完全落在目标窗口里，就是对的。",
+        ])
+
+    def _wiz_point(self, body: tk.Frame) -> None:
+        self._wiz_title(body, "点一下真正要按的位置",
+                        "点按钮上你平时会点的那个位置；不想单独点，就用区域中心。")
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(16, 0))
+        ttk.Button(row, text="屏幕取点", command=self.pick_click_point).pack(side="left")
+        ttk.Button(row, text="用区域中心", command=self.use_region_center).pack(side="left", padx=8)
+        self.lbl_wiz_point = tk.Label(row, text="", bg=BG, fg=ACCENT, font=(MONO, 9))
+        self.lbl_wiz_point.pack(side="left", padx=(12, 0))
+        self.after(100, self._wiz_refresh_point)
+        self._wiz_tip(body, "点哪儿？", [
+            "· 就是平时你自己用鼠标点的那个位置 —— 按钮正中间最稳。",
+            "· 懒一点就点「用区域中心」，它会取刚才那个框的正中间。",
+            "· 想验证点得对不对：进高级模式，在「② 动手做什么」旁边点「试做一次」。",
+        ])
+
+    def _wiz_probe(self, body: tk.Frame) -> None:
+        self._wiz_title(body, "测一下画面，自动定门槛",
+                        "点探测，它会读当前画面的得分区间并给一个建议阈值，一键采纳即可。")
+        s = self._current_step()
+        mode = s.mode if s else ""
+        if mode == "template":
+            r2 = tk.Frame(body, bg=BG)
+            r2.pack(fill="x", pady=(10, 0))
+            ttk.Button(r2, text="截取模板图", command=self.capture_template).pack(side="left")
+            tk.Label(r2, text="先框一张按钮小图（6×6 以上）作为认图依据，没有模板图探测会失败。",
+                     bg=BG, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=8)
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(16, 0))
+        ttk.Button(row, text="探测当前画面", command=self.probe_step).pack(side="left")
+        ttk.Button(row, text="采纳建议阈值", command=self._wiz_apply_suggest).pack(side="left", padx=8)
+        self.lbl_wiz_probe = tk.Label(row, text="", bg=BG, fg=MUTED, font=(MONO, 9))
+        self.lbl_wiz_probe.pack(side="left", padx=(12, 0))
+        self._wiz_tip(body, "阈值是什么？为什么不用自己算？", [
+            "· 程序每帧给这块区域打一个 0~1 的分：越像「可以点了」分越高。",
+            "· 超过阈值就动手。阈值太低会误点，太高会永远等不到。",
+            "· 点「探测当前画面」会读现在的分数，并给一个建议值 —— 点「采纳建议阈值」就自动填好。",
+            "· 想更稳：先把目标停在「还没亮」的状态探测一次，再等它亮起来探测一次，取中间值。",
+        ])
+
+    def _wiz_step_done(self, body: tk.Frame) -> None:
+        self._wiz_title(body, "都准备好了，先演练一遍",
+                        "第一次务必先演练：只判定、不会真的点。看日志确认没点错，再关掉演练真跑。")
+        self._chk(body, "演练模式（先勾上，确认无误再关掉）", self.v_dry,
+                  bg=BG).pack(anchor="w", pady=(14, 0))
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(14, 0))
+        ttk.Button(row, text="▶ 开始（F9）", style="Primary.TButton",
+                   command=self.start_run).pack(side="left")
+        ttk.Button(row, text="保存这套配置", command=self.save_cfg).pack(side="left", padx=10)
+        ttk.Button(row, text="打开高级模式（更多设置）",
+                   command=self.show_expert).pack(side="left", padx=10)
+
+        # 跑过一轮就把结果摆在这儿，不用去翻日志
+        st = getattr(self.engine, "stats", None)
+        if st:
+            rbox = tk.Frame(body, bg=PANEL2, highlightthickness=1,
+                            highlightbackground=LINE, padx=14, pady=10)
+            rbox.pack(fill="x", pady=(16, 0))
+            reason = st.get("reason", "—")
+            color = OK if reason == "完成" else (WARN if reason == "已中止" else ERR)
+            tk.Label(rbox, text=f"上一轮结果：{reason}", bg=PANEL2, fg=color,
+                     font=(FONT, 10, "bold")).pack(anchor="w")
+            tk.Label(
+                rbox,
+                text=(f"耗时 {st.get('elapsed', 0):.2f}s　抓屏 {st.get('grabs', 0)} 次"
+                      f"（{st.get('fps', 0):.0f} 帧/秒）　注入 {st.get('clicks', 0)} 次"
+                      + ("　（演练，没有真的点）" if st.get("dry_run") else "")),
+                bg=PANEL2, fg=MUTED, font=(FONT, 9)).pack(anchor="w", pady=(4, 0))
+
+        # 「跑起来之后」这一段是闭环的关键：告诉新手怎么停、怎么看结果
+        box = tk.Frame(body, bg=PANEL, highlightthickness=1,
+                       highlightbackground=LINE, padx=14, pady=12)
+        box.pack(fill="x", pady=(14, 0))
+        tk.Label(box, text="点「开始」之后会怎样", bg=PANEL, fg=FG,
+                 font=(FONT, 10, "bold")).pack(anchor="w")
+        for line in (
+            "① 顶部状态变成「● 运行中」，右下角一直刷新抓屏帧率与注入次数。",
+            "② 立刻把目标程序切到前台，鼠标别乱动 —— 它会自己盯画面、自己点。",
+            "③ 想停下按 F8；万一鼠标失控、界面卡住，按 F12 急停（会松开所有按住的键）。",
+            "④ 停下后底部会写「上一轮：完成 / 已中止 / 失败」和耗时，日志页有逐步骤明细。",
+        ):
+            tk.Label(box, text=line, bg=PANEL, fg=MUTED, font=(FONT, 9),
+                     justify="left", wraplength=820).pack(anchor="w", pady=(4, 0))
+        row2 = tk.Frame(box, bg=PANEL)
+        row2.pack(fill="x", pady=(10, 0))
+        ttk.Button(row2, text="看运行日志", style="Small.TButton",
+                   command=self._wiz_show_log).pack(side="left")
+        ttk.Button(row2, text="回到这一步再演练", style="Small.TButton",
+                   command=self._wiz_restart_dry).pack(side="left", padx=8)
+        tk.Label(row2, text="快捷键：F9 开始 · F8 停止 · F12 急停 · F10 录制",
+                 bg=PANEL, fg=MUTED, font=(FONT, 8)).pack(side="right")
+
+    # ---------------------------------------------------------------- 向导·运行面板
+    def _wiz_render_running(self) -> None:
+        """向导里点「开始」之后，别让用户对着一屏配置发呆。
+
+        直接把向导页换成运行面板：状态、帧率、注入次数、停止/急停按钮都在这儿，
+        跑完自动回到「完成」步并把结果写出来。
+        """
+        if not self.wizard_view.winfo_manager():
+            return
+        self._wiz_clear()
+        self._wiz_live = None
+        self._wiz_live_was_running = True
+        body = tk.Frame(self.wiz_body, bg=BG)
+        body.pack(fill="both", expand=True, padx=28, pady=(30, 0))
+
+        self._wiz_state = tk.Label(body, text="● 正在运行", bg=BG, fg=OK,
+                                   font=(FONT, 20, "bold"))
+        self._wiz_state.pack(anchor="w")
+        self._wiz_sub = tk.Label(
+            body, text="现在把目标程序切到前台，鼠标别乱动 —— 它会自己盯画面、自己点。",
+            bg=BG, fg=MUTED, font=(FONT, 10))
+        self._wiz_sub.pack(anchor="w", pady=(8, 0))
+
+        self._wiz_live = tk.Label(body, text="准备中…", bg=BG, fg=FG,
+                                  font=(MONO, 10), justify="left")
+        self._wiz_live.pack(anchor="w", pady=(22, 0))
+
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(26, 0))
+        ttk.Button(row, text="■ 停止（F8）", style="Stop.TButton",
+                   command=self.stop_run).pack(side="left")
+        ttk.Button(row, text="⚑ 急停（F12）", command=self.panic).pack(side="left", padx=10)
+        ttk.Button(row, text="看运行日志", command=self._wiz_show_log).pack(side="left", padx=10)
+
+        box = tk.Frame(body, bg=PANEL, highlightthickness=1,
+                       highlightbackground=LINE, padx=14, pady=12)
+        box.pack(fill="x", pady=(24, 0))
+        for line in (
+            "· 停止后这一页会自动回到「完成」步，并写出本轮结果。",
+            "· 鼠标失控 / 界面卡住：直接按 F12，它会停下并松开所有按住的键。",
+            "· 想改参数：先停止，再点顶栏「⚙ 高级模式」。",
+        ):
+            tk.Label(box, text=line, bg=PANEL, fg=MUTED, font=(FONT, 9),
+                     justify="left", wraplength=860).pack(anchor="w", pady=(2, 0))
+
+    def _wiz_after_stop(self) -> None:
+        """停止后：如果还在向导的运行面板上，回到「完成」步。"""
+        try:
+            if not self.wizard_view.winfo_manager():
+                return
+            if getattr(self, "_wiz_live", None) is None:
+                return
+            self._wiz_live = None
+            steps = self._wiz_steps()
+            self._wiz_step = steps.index(4) if 4 in steps else len(steps) - 1
+            self._wiz_render_steps()
+        except Exception:
+            pass
+
+    def _wiz_refresh_live(self) -> None:
+        lbl = getattr(self, "_wiz_live", None)
+        if lbl is None:
+            return
+        try:
+            if not lbl.winfo_exists():
+                self._wiz_live = None
+                return
+        except Exception:
+            self._wiz_live = None
+            return
+        e = self.engine
+        state = getattr(self, "_wiz_state", None)
+        sub = getattr(self, "_wiz_sub", None)
+        if state is not None:
+            try:
+                if e.running:
+                    state.configure(text="● 正在运行", fg=OK)
+                else:
+                    state.configure(text="■ 已停止", fg=MUTED)
+                    if sub is not None:
+                        sub.configure(text="本轮结果如下；想再跑一次就点下面「回到这一步再演练」，"
+                                           "或者按 F9 重新开始。")
+            except Exception:
+                pass
+        if not e.running and getattr(self, "_wiz_live_was_running", False):
+            # 自己跑完的（不是用户按的停止）：给一秒看清结果，再回「完成」步
+            self._wiz_live_was_running = False
+            self.after(1200, self._wiz_after_stop)
+        if e.running:
+            txt = (f"步骤 {e.live_step + 1}　得分 {e.live_score:.3f}\n"
+                   f"抓屏 {e.live_fps:.0f} 帧/秒　已注入 {e.ops} 次")
+            hint = e.live_hint or "守候中…"
+            if hint:
+                txt += f"\n{hint}"
+        else:
+            st = e.stats or {}
+            txt = (f"上一轮：{st.get('reason', '已停止')}　"
+                   f"{st.get('elapsed', 0):.2f}s\n"
+                   f"抓屏 {st.get('grabs', 0)} 次"
+                   f"（{st.get('fps', 0):.0f} 帧/秒）　"
+                   f"注入 {st.get('clicks', 0)} 次")
+        try:
+            lbl.configure(text=txt)
+        except Exception:
+            pass
+
+    def _wiz_show_log(self) -> None:
+        """向导里的「看运行日志」：切到高级模式的日志页。"""
+        self.show_expert()
+        self._show_log_tab()
+
+    def _wiz_restart_dry(self) -> None:
+        """一键把演练模式打开并回到「探测」步，方便再核对一遍阈值。"""
+        try:
+            self.v_dry.set(True)
+        except Exception:
+            pass
+        steps = self._wiz_steps()
+        for i, s in enumerate(steps):
+            if s == 3:
+                self._wiz_step = i
+                break
+        self._wiz_render_steps()
+        self.log("info", "已打开演练模式，回到「探测」这一步，可以再测一次。")
+
+    def _wiz_step_record(self, body: tk.Frame) -> None:
+        self._wiz_title(body, "录一遍你的操作",
+                        "下面会带你到「录制回放」页：点开始录制，正常把操作做一遍，\n"
+                        "结束后点「生成步骤」，它会按同样的时间顺序回放。")
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(18, 0))
+        ttk.Button(row, text="去录制回放页", style="Primary.TButton",
+                   command=self._goto_record_tab).pack(side="left")
+        self._wiz_tip(body, "录制怎么用？", [
+            "· 点「去录制回放页」→ 点「● 开始录制（F10）」→ 照平时的顺序操作一遍 → 再按 F10 停。",
+            "· 点「生成步骤」，这段操作就变成可以重复播放的步骤，按 F9 就自动重来一遍。",
+            "· 录制只记「点哪儿、按什么键、隔多久」，不看画面。画面会变的地方（比如抢购）请用前面的颜色判定。",
+        ])
+
+    def _goto_record_tab(self) -> None:
+        self.show_expert()
+        for i in range(self.nb.index("end")):
+            if "录制" in self.nb.tab(i, "text"):
+                self.nb.select(i)
+                return
+
+    def _wiz_next(self) -> None:
+        self._wiz_step += 1
+        self._wiz_render_steps()
+
+    def _wiz_back(self) -> None:
+        self._wiz_step -= 1
+        self._wiz_render_steps()
+
+    def _wiz_refresh_region(self) -> None:
+        w = getattr(self, "lbl_wiz_region", None)
+        if w is None:
+            return
+        try:
+            if not w.winfo_exists():
+                return
+            w.configure(text=f"区域 {self.v_rx.get()},{self.v_ry.get()} "
+                              f"{self.v_rw.get()}×{self.v_rh.get()}")
+        except Exception:
+            pass
+
+    def _wiz_refresh_point(self) -> None:
+        w = getattr(self, "lbl_wiz_point", None)
+        if w is None:
+            return
+        try:
+            if not w.winfo_exists():
+                return
+            w.configure(text=f"落点 {self.v_cx.get()},{self.v_cy.get()}")
+        except Exception:
+            pass
+
+    def _wiz_apply_suggest(self) -> None:
+        s = self._current_step()
+        if s is None:
+            return
+        try:
+            self._vars_to_step(s)
+            info = self.engine.probe(s, times=10, interval=0.03)
+            self.v_threshold.set(f"{info['suggest']:.3f}")
+            self._dirty = True
+            self.log("ok", f"已采纳建议阈值 {info['suggest']:.3f}")
+        except Exception as exc:
+            self.log("error", f"采纳失败：{exc}")
+
     def _build_status(self) -> None:
         bar = tk.Frame(self, bg=SIDEBAR)
         bar.pack(fill="x", side="bottom")
@@ -1361,6 +1977,37 @@ class App(tk.Tk):
                  font=(FONT, 9, "bold")).pack(side="left", padx=(7, 0))
         body = tk.Frame(outer, bg=PANEL)
         body.pack(fill="x", padx=13, pady=(4, 11))
+        return body
+
+    def _collapsible_section(self, parent, title: str,
+                             collapsed: bool = True) -> tk.Frame:
+        """可折叠分区：标题行点击展开/收起，高级参数默认收起，减少新手负担。"""
+        outer = tk.Frame(parent, bg=PANEL, highlightthickness=1,
+                         highlightbackground=LINE)
+        outer.pack(fill="x", padx=2, pady=(4, 8))
+        head = tk.Frame(outer, bg=PANEL)
+        head.pack(fill="x", padx=13, pady=(10, 2))
+        arrow = tk.Label(head, text="▸", bg=PANEL, fg=ACCENT,
+                         font=(FONT, 9, "bold"))
+        arrow.pack(side="left")
+        tk.Label(head, text=title, bg=PANEL, fg=FG, anchor="w",
+                 font=(FONT, 9, "bold")).pack(side="left", padx=(7, 0))
+        body = tk.Frame(outer, bg=PANEL)
+        body.pack(fill="x", padx=13, pady=(4, 11))
+
+        def toggle(_e=None):
+            if body.winfo_manager():
+                body.pack_forget()
+                arrow.configure(text="▸")
+            else:
+                body.pack(fill="x", padx=13, pady=(4, 11))
+                arrow.configure(text="▾")
+
+        head.bind("<Button-1>", toggle)
+        arrow.bind("<Button-1>", toggle)
+        if collapsed:
+            body.pack_forget()
+            arrow.configure(text="▸")
         return body
 
     def _chk(self, parent, text, variable=None, bg=PANEL, **kw):
@@ -1444,6 +2091,7 @@ class App(tk.Tk):
     def _tick(self) -> None:
         self._drain()
         self._refresh_live()
+        self._wiz_refresh_live()
         if self.engine.running:
             self.lbl_state.configure(text="● 运行中", fg=OK, bg="#10291E",
                                   highlightbackground="#1E4A35")
@@ -1536,6 +2184,7 @@ class App(tk.Tk):
                 self.lst_profiles.see(i)
                 break
         self.log("info", f"已载入档案「{cfg.name}」（{len(cfg.steps)} 步）")
+        self._rebind_hotkeys()
         self._remember()
 
     def _install_cfg(self, cfg: Config) -> None:
@@ -1611,8 +2260,30 @@ class App(tk.Tk):
     def _remember(self) -> None:
         try:
             os.makedirs(os.path.dirname(self._ui_path), exist_ok=True)
+            data = self._read_ui()
+            data["last"] = self.path
             with open(self._ui_path, "w", encoding="utf-8") as f:
-                json.dump({"last": self.path}, f, ensure_ascii=False)
+                json.dump(data, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def _read_ui(self) -> dict:
+        try:
+            with open(self._ui_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _load_ui_flag(self, key: str, default):
+        return self._read_ui().get(key, default)
+
+    def _save_ui_flag(self, key: str, value) -> None:
+        try:
+            data = self._read_ui()
+            data[key] = value
+            os.makedirs(os.path.dirname(self._ui_path), exist_ok=True)
+            with open(self._ui_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
         except Exception:
             pass
 
@@ -1706,8 +2377,22 @@ class App(tk.Tk):
         self._dirty = False
         self._update_path_label()
         self._remember()
+        self._rebind_hotkeys()
         self.lbl_status.configure(text=f"已保存 {os.path.basename(self.path)}", fg=OK)
         self.log("ok", f"已保存：{self.path}")
+
+    def _rebind_hotkeys(self) -> None:
+        """保存后按新按键值重建热键绑定，不用重开软件。"""
+        try:
+            self._hk.set_bindings([
+                (self.cfg.hotkey_start, lambda: self.after(0, self.start_run)),
+                (self.cfg.hotkey_stop, lambda: self.after(0, self.stop_run)),
+                (self.cfg.hotkey_panic, lambda: self.after(0, self.panic)),
+                (getattr(self.cfg, "hotkey_record", "F10") or "F10",
+                 lambda: self.after(0, self.toggle_record)),
+            ])
+        except Exception:
+            pass
 
     # ================================================================== 预设
     def _preset_label(self, i: int) -> str:
@@ -2045,6 +2730,22 @@ class App(tk.Tk):
         else:
             self.lbl_step_head.configure(text="未选择步骤")
             self.lbl_step_sub.configure(text="用左边「＋」新建一步")
+        self._refresh_step_issue()
+
+    def _refresh_step_issue(self) -> None:
+        if not hasattr(self, "lbl_step_issue"):
+            return
+        if not (0 <= self._cur < len(self.cfg.steps)):
+            self.lbl_step_issue.configure(text="")
+            return
+        issues = cfgmod.validate(self.cfg)
+        mine = [i for i in issues if i.step == self._cur]
+        if not mine:
+            self.lbl_step_issue.configure(text="✓ 这一步配置完整", fg=OK)
+            return
+        i = mine[0]
+        self.lbl_step_issue.configure(
+            text=f"⚠ {i.message}（{i.hint}）", fg=ERR if i.level == "error" else WARN)
 
     def step_add(self) -> None:
         self._stash_editor()
@@ -2566,28 +3267,67 @@ class App(tk.Tk):
             self.log("warn", f"弹图失败：{exc}")
 
     def try_action(self) -> None:
+        """真的做一次，让用户当场看到点对了没有。
+
+        以前这里只弹一段文字解释参数，等于没验证。现在：确认后真的注入一次，
+        然后回报「做了几次 / 花了多久 / 有没有报错」，点歪了立刻就能发现。
+        """
         s = self._current_step()
         if s is None:
+            messagebox.showinfo("先选一步", "左边还没有选中的步骤。", parent=self)
             return
         try:
             self._vars_to_step(s)
-        except Exception:
+        except Exception as exc:
+            self.log("error", f"参数有误：{exc}")
+            messagebox.showerror("参数有误", str(exc), parent=self)
             return
-        cfg = self.cfg.copy()
-        cfg.dry_run = True
-        cfg.require_foreground = False
-        x, y = s.point_xy()
-        note = f"演练：{s.summary()}"
-        self.log("warn", note + "（不会真的输入）")
         from . import actions
-        self.log("info", actions.describe_dry(s, x, y, s.clicks))
-        messagebox.showinfo(
-            "试做（演练）",
-            f"动作：{s.action_label()}\n落点：({x},{y})\n"
-            f"次数：{s.clicks}　间隔 {s.click_interval:g}s\n"
-            f"动作后等待：{s.settle:g}s\n\n"
-            f"演练只检查参数，不会真的点。要真的点，请关掉「演练模式」后按 F9。",
-            parent=self)
+
+        x, y = s.point_xy()
+        times = 1 if s.action in ("alert", "wait", "none", "key", "text",
+                                  "scroll", "move", "drag") else max(1, min(3, s.clicks))
+        if not messagebox.askyesno(
+                "试做一次（真的会动手）",
+                f"动作：{s.action_label()}\n"
+                f"落点：({x}, {y})\n"
+                f"这次会做：{times} 次\n\n"
+                f"确认后 3 秒开始，请把目标窗口切到前台。\n"
+                f"（只想看参数、不想真点，就点「否」）",
+                parent=self):
+            self.log("info", actions.describe_dry(s, x, y, s.clicks))
+            self.log("warn", "已取消试做，没有真的动手。")
+            return
+
+        probe = s.copy() if hasattr(s, "copy") else copy.deepcopy(s)
+        probe.clicks = 1
+        cfg = self.cfg.copy()
+        cfg.dry_run = False
+        cfg.require_foreground = False
+
+        self.log("warn", f"试做：{s.summary()}（3 秒后开始）")
+
+        def _go() -> None:
+            for n in (3, 2, 1):
+                self.log("info", f"  {n}…")
+                time.sleep(1.0)
+            t0 = time.time()
+            try:
+                done = actions.perform(probe, x, y, times, cfg)
+            except Exception as exc:
+                # 线程里不能碰 tk 控件，错误交给主线程弹
+                self.log("error", f"试做失败：{exc}")
+                self.after(0, lambda e=str(exc): messagebox.showerror(
+                    "试做失败", e, parent=self))
+                return
+            cost = (time.time() - t0) * 1000
+            if done:
+                self.log("ok", f"试做完成：执行 {done} 次，用时 {cost:.0f} ms。"
+                               f"如果目标程序有反应，就说明落点是对的。")
+            else:
+                self.log("error", "试做没有执行成功：动作被跳过或参数不合法。")
+
+        threading.Thread(target=_go, daemon=True).start()
 
     # ================================================================== 运行
     def start_run(self) -> None:
@@ -2598,6 +3338,23 @@ class App(tk.Tk):
         if not [s for s in self.cfg.steps if s.enabled]:
             messagebox.showwarning("没有步骤", "至少启用一步才能开始。", parent=self)
             return
+        # 启动前体检：硬性问题直接拦下，软性问题写日志提醒
+        issues = cfgmod.validate(self.cfg)
+        errors = [i for i in issues if i.level == "error"]
+        if errors:
+            lines = "\n".join(f"· {i.message}\n  → {i.hint}" for i in errors)
+            messagebox.showerror("还不能开始", lines, parent=self)
+            for i in errors:
+                self.log("error", f"步骤 {i.step + 1}：{i.message}（{i.hint}）")
+            return
+        for i in issues:
+            self.log("warn", f"提醒：{i.message}（{i.hint}）")
+        # 从向导直接开跑时，先把这套配置存成档案 —— 不然关掉软件就白配了
+        if self.wizard_view.winfo_manager() and self.path is None:
+            try:
+                self.save_cfg()
+            except Exception as exc:
+                self.log("warn", f"顺手保存档案失败（不影响运行）：{exc}")
         self._preview_on.set(False)
         self._toggle_preview()
         cfg = self.cfg.copy()
@@ -2611,6 +3368,8 @@ class App(tk.Tk):
         self._show_log_tab()
         if cfg.dry_run:
             self.log("warn", "演练模式：只判定，不会真的点击")
+        if self.wizard_view.winfo_manager():
+            self._wiz_render_running()
 
     def _show_log_tab(self) -> None:
         for i in range(self.nb.index("end")):
@@ -2624,12 +3383,21 @@ class App(tk.Tk):
             self.log("warn", "已请求停止")
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
+        self._wiz_after_stop()
 
     def panic(self) -> None:
         self.engine.stop()
-        self.log("error", "急停！")
+        # 急停最关键的一步：如果正按着鼠标/修饰键，必须抬起来，
+        # 否则会卡在「一直按着」的状态，只能重启电脑。
+        try:
+            from . import inputs as _inputs
+            _inputs.release_all()
+            self.log("error", "急停！已松开所有按住的鼠标键和键盘键")
+        except Exception as exc:
+            self.log("error", f"急停！松开按键时出错：{exc}")
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
+        self._wiz_after_stop()
 
     # ================================================================== 预览
     def _toggle_preview(self) -> None:
@@ -2719,15 +3487,31 @@ HELP_TEXT = """DeltaSniper 使用说明
 
 一句话：让它盯着屏幕的一小块，看到你要的状态，就替你点/按/输入。
 
+软件有两种看法，顶栏右上角那个按钮随时来回切：
+· 🧭 新手向导 —— 选场景、框选、取点、探测、演练，五步走完就能跑。第一次打开默认进这里。
+· ⚙ 高级模式  —— 所有参数都能改。搞不懂某个字段时，回到向导走一遍再看就懂了。
+
 ────────────────────────────────
-第一次用（3 分钟）
+第一次用（3 分钟，跟向导走）
+1. 打开软件 → 首屏「想让它帮你做什么？」选一个最像你需求的场景（拿不准选第一个「抢购」）。
+2. 第 1 步「切到前台」：把目标程序切到前面，点「选择目标窗口」。跳过也行。
+3. 第 2 步「框选区域」：点「框选区域」，拖一个框，只圈住会变的那一小块。
+4. 第 3 步「屏幕取点」：点「屏幕取点」点一下按钮正中；懒就点「用区域中心」。
+5. 第 4 步「探测」：点「探测当前画面」→ 点「采纳建议阈值」，阈值自动填好。
+6. 第 5 步「完成」：先勾「演练模式」按 F9 跑一遍（只看不点），确认没问题再关掉演练真跑。
+7. 点「开始」后向导会变成运行面板，写着帧率、注入次数，还有停止/急停按钮；
+   停下自动回到第 5 步并写出本轮结果。
+
+跑完怎么确认成功？看两处：底部一行「上一轮：完成 / 已中止 / 失败 · 耗时」，
+以及「运行日志」里每个步骤的「命中 / 未命中 · 守候多少秒 · 峰值得分 · 响应多少毫秒」。
+
+────────────────────────────────
+高级模式速查（向导跳过的人看这里）
 1. 左边点「浏览预设」挑一个（三角洲抢购 / 变绿就点 / 弹窗自动确认…），点「载入」。
-2. 切到「步骤编辑」：
-   · 「框选区域」——把要盯的那块框出来（越紧越快，扣住按钮即可）。
-   · 「屏幕取点」——点一下真正要点的位置。
-   · 点「探测当前值」，让它告诉你阈值该设多少（建议值可直接采纳）。
-3. 勾上「演练模式」，按 F9 跑一遍：日志会写「本该点哪儿」。确认没点错。
-4. 关掉演练，把目标程序切到前台，按 F9。F8 停，F12 急停。
+2. 切到「步骤编辑」：框选区域 → 屏幕取点 → 探测当前值（建议值可直接采纳）。
+3. 「试做一次（演练）」现在是真的会动手：确认后 3 秒开始，真点一次，然后告诉你
+   「执行了几次、用了多少毫秒」。点歪了立刻就能发现，比只看参数靠谱。
+4. 勾「演练模式」按 F9 跑整轮；关掉演练再按 F9 真跑。F8 停，F12 急停。
 
 ────────────────────────────────
 判定方式怎么选

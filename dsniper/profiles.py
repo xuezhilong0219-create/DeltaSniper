@@ -14,8 +14,8 @@ import os
 import shutil
 import time
 
-from .config import (CONFIG_PATH, PROFILE_DIR, Config, ensure_dirs,
-                     safe_filename)
+from .config import (ASSETS_DIR_NAME, CONFIG_PATH, PROFILE_DIR, Config,
+                     ensure_dirs, safe_filename)
 from . import presets
 
 
@@ -87,11 +87,20 @@ def unique_name(base: str) -> str:
 
 
 def export_profile(path: str, dest: str) -> str:
+    """导出档案：JSON 连同 assets/ 里的模板/基准图一起复制到目标目录。"""
     shutil.copyfile(path, dest)
+    src_dir = os.path.dirname(os.path.abspath(path))
+    src_assets = os.path.join(src_dir, ASSETS_DIR_NAME)
+    if os.path.isdir(src_assets):
+        dst_dir = os.path.dirname(os.path.abspath(dest))
+        shutil.copytree(src_assets, os.path.join(dst_dir, ASSETS_DIR_NAME),
+                        dirs_exist_ok=True)
     return dest
 
 
 def import_profile(src: str) -> str:
+    # load 会把 src 目录下 assets/ 的相对路径解析成绝对路径；
+    # save 时 pack_assets 再把这些图复制进新档案自己的 assets/，闭环不丢图。
     cfg = load(src)
     cfg.name = unique_name(cfg.name)
     return save(cfg)

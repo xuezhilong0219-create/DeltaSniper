@@ -314,3 +314,23 @@ def bring_to_front(hwnd: int) -> bool:
         return bool(user32.SetForegroundWindow(hwnd))
     except Exception:
         return False
+
+
+def release_all() -> None:
+    """抬起所有鼠标键与常见修饰键。
+
+    急停 / 收尾时调用：拖拽、长按组合键中途停止后，若不主动抬起，
+    按键或鼠标可能卡在「按下」状态，回到桌面也一直生效。
+    """
+    for up in (left_up, right_up, middle_up):
+        try:
+            up()
+        except Exception:
+            pass
+    for name in ("ctrl", "shift", "alt", "win"):
+        vk = vk_for(name)
+        if vk:
+            try:
+                key_up(vk)
+            except Exception:
+                pass
