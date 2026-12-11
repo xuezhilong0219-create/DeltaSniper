@@ -13,8 +13,12 @@ from __future__ import annotations
 from . import inputs
 
 
+# 上一次 perform 没做成的原因（注入异常 / 参数不合法），给界面显示用。
+last_error = ""
+
+
 def is_click_like(action: str) -> bool:
-    return action in ("click", "double", "right", "move")
+    return action in ("click", "double", "right", "move", "drag")
 
 
 def cost_note(action: str) -> str:
@@ -86,8 +90,11 @@ def perform(step, x: int, y: int, times: int | None = None,
             d = list(step.drag_to) + [x, y]
             inputs.drag(x, y, int(d[0]), int(d[1]))
             return 1
-    except Exception:
+    except Exception as exc:  # 权限不足 / UIPI / 窗口不接受输入
+        global last_error
+        last_error = f"{type(exc).__name__}: {exc}"
         return 0
+    last_error = ""
     return 0
 
 

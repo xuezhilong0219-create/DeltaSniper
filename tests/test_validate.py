@@ -63,6 +63,22 @@ def main():
     check("区域屏外报 warn", any(i.level == "warn" and "屏幕外" in i.message
                                  for i in issues), str(issues))
 
+    print("[体检] 热键")
+    c = cfg_with([Step(name="a", region=[0, 0, 10, 10], mode="always",
+                       action="click", click_point=[5, 5])])
+    c.hotkey_start, c.hotkey_stop, c.hotkey_panic = "F9", "F8", "F12"
+    check("合法热键放行",
+          not [i for i in validate(c, screen=SCREEN) if i.level == "error"])
+    c.hotkey_start = "CTRL+Q"
+    errs = [i for i in validate(c, screen=SCREEN) if i.level == "error"]
+    check("不支持的按键报 error", bool(errs), str(errs))
+    c.hotkey_start, c.hotkey_stop = "F8", "F8"
+    errs = [i for i in validate(c, screen=SCREEN) if i.level == "error"]
+    check("重复热键报 error", any("同一个键" in i.message for i in errs), str(errs))
+    c.hotkey_start = ""
+    errs = [i for i in validate(c, screen=SCREEN) if i.level == "error"]
+    check("空热键报 error", any("空的" in i.message for i in errs), str(errs))
+
     done("VALIDATE")
 
 

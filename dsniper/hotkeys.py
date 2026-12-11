@@ -14,6 +14,16 @@ VK_MAP = {
 }
 
 
+def is_valid(name: str) -> bool:
+    """这个按键名能不能真的绑上（界面校验用）。"""
+    return vk_for(name) != 0
+
+
+def choices() -> list[str]:
+    """界面下拉里可选的按键：只给保证能用的。"""
+    return list(VK_MAP) + [chr(c) for c in range(ord("A"), ord("Z") + 1)]
+
+
 def vk_for(name: str) -> int:
     key = (name or "").strip().upper()
     if key in VK_MAP:

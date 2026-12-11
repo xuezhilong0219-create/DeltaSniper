@@ -433,7 +433,10 @@ class SniperEngine:
             left = self._start_at - time.time()
             if left <= 0:
                 self.log("ok", "时间到，开始抢")
+                self.live_hint = ""
                 return True
+            m, sec = divmod(int(left), 60)
+            self.live_hint = f"定时等待 {self._start_at_txt}（还剩 {m:02d}:{sec:02d}）"
             time.sleep(min(0.05, left))
         self.log("warn", "等待期间被取消，没有执行")
         return False
@@ -828,6 +831,11 @@ class SniperEngine:
         """开局校准：此刻目标已经出现（说明开晚了），把动作点对到它中心。"""
         if not self.foreground_state(cfg)[0]:
             self.log("info", "自动定位跳过：前台不是目标程序")
+            return
+        label = {"bright": "亮度判定", "always": "始终命中", "text": "识字判定"}.get(
+            step.mode, step.mode)
+        if step.mode in ("bright", "always", "text"):
+            self.log("info", f"自动定位跳过：{label}不找目标块，沿用配置坐标")
             return
         try:
             blocks = self.scan_targets(step, min_area=400)

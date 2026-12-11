@@ -15,7 +15,7 @@ if HERE not in sys.path:
 
 import launcher  # noqa: E402
 
-BATS = ["启动.bat", "启动-调试.bat"]
+BATS = ["启动.bat"]
 
 
 def test_bats_are_ascii_and_crlf() -> None:
@@ -35,8 +35,9 @@ def test_bat_starts_launcher() -> None:
     assert "launcher.py" in text
     assert "pythonw.exe" in text
     assert "pause" in text, "找不到 Python 时要停住窗口，不能一闪而过"
-    dbg = open(os.path.join(HERE, "启动-调试.bat"), encoding="ascii").read()
-    assert "launcher.py --console" in dbg
+    # 调试入口从第二个 .bat 收进 Python 参数：能力没丢，文件少一个
+    src = open(os.path.join(HERE, "launcher.py"), encoding="utf-8").read()
+    assert "--console" in src, "launcher.py 必须保留 --console 调试入口"
 
 
 def test_launcher_matches_deps_required() -> None:

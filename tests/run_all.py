@@ -19,6 +19,7 @@ TESTS = [
     "test_actions.py",
     "test_foreground.py",
     "test_ocr.py",
+    "test_hotkeys.py",
     "test_recorder.py",
     "test_timing.py",
     "test_engine_sequence.py",

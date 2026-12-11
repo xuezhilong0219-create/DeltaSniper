@@ -17,6 +17,7 @@ import time
 # ---------------------------------------------------------------------- 自检
 def doctor() -> int:
     from dsniper import profiles, winapi, vision
+    from dsniper.config import PROFILE_DIR
     from dsniper.capture import Grabber
     from dsniper.config import Config
     from dsniper.engine import SniperEngine
@@ -34,7 +35,7 @@ def doctor() -> int:
     print(f"前台进程      : {proc or '（未知）'}")
 
     rows = profiles.list_profiles()
-    print(f"配置档案      : {len(rows)} 个  ({os.path.dirname(os.path.abspath(__file__))})")
+    print(f"配置档案      : {len(rows)} 个  ({PROFILE_DIR})")
     for r in rows[:6]:
         print(f"   · {r['name']}　{r['steps']} 步　{r['category']}")
     if not rows:

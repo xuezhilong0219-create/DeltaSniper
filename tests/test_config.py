@@ -73,6 +73,21 @@ def main():
     check("文件名去非法字符", safe_filename('a/b:c*?"<>|') == "a_b_c",
           safe_filename('a/b:c*?"<>|'))
     check("空名兜底", safe_filename("   ") != "")
+    print("[配置] 坏档案不静默降级")
+    import tempfile
+    from dsniper.config import ConfigCorrupt
+    bad = os.path.join(tempfile.mkdtemp(), "bad.json")
+    with open(bad, "w", encoding="utf-8") as f:
+        f.write('{"name": "坏的", "steps": [')
+    try:
+        Config.load(bad)
+        check("坏档案必须抛 ConfigCorrupt", False, "却静默返回了默认配置")
+    except ConfigCorrupt as exc:
+        check("坏档案抛 ConfigCorrupt", True)
+        check("原文件已备份", bool(exc.backup) and os.path.exists(exc.backup),
+              exc.backup)
+        check("原文件已被移走", not os.path.exists(bad))
+
     done("CONFIG")
 
 

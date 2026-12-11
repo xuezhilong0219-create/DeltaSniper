@@ -72,7 +72,19 @@ class _Check(tk.Frame):
         self.var.trace_add("write", lambda *_: self._sync())
         self._sync()
 
+    def set_enabled(self, on: bool) -> None:
+        """禁用时不响应点击、文字变灰；用于「并行模式下不生效」的开关。"""
+        self._enabled = bool(on)
+        try:
+            self._lbl.configure(fg=FG if on else MUTED)
+            for w in (self, self._box, self._lbl):
+                w.configure(cursor="hand2" if on else "arrow")
+        except Exception:
+            pass
+
     def _toggle(self, _evt=None):
+        if not getattr(self, "_enabled", True):
+            return
         self.var.set(not bool(self.var.get()))
         if callable(self.command):
             self.command()
@@ -924,12 +936,15 @@ class App(tk.Tk):
         self.v_verify = tk.BooleanVar()
         self.v_retries = tk.StringVar()
         self.v_repeat = tk.StringVar()
-        self._chk(b, text="连点模式：命中后持续点，同时盯下一步（弹窗一出现立刻点掉）",
-                  variable=self.v_spam).grid(row=0, column=0, columnspan=6, sticky="w")
+        self.chk_spam = self._chk(
+            b, text="连点模式：命中后持续点，同时盯下一步（弹窗一出现立刻点掉）",
+            variable=self.v_spam)
+        self.chk_spam.grid(row=0, column=0, columnspan=6, sticky="w")
         r = tk.Frame(b, bg=PANEL)
         r.grid(row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
-        self._chk(r, text="守候期就预热点击（按钮不换色也能抢）",
-                        variable=self.v_pre).pack(side="left")
+        self.chk_pre = self._chk(r, text="守候期就预热点击（按钮不换色也能抢）",
+                                 variable=self.v_pre)
+        self.chk_pre.pack(side="left")
         tk.Label(r, text=" 间隔", bg=PANEL, fg=MUTED).pack(side="left")
         ttk.Entry(r, textvariable=self.v_preint, width=6).pack(side="left", padx=4)
         tk.Label(r, text="秒　命中后冷却", bg=PANEL, fg=MUTED).pack(side="left", padx=(10, 0))
@@ -961,6 +976,18 @@ class App(tk.Tk):
         self._show_mode_frame()
         self._show_action_frame()
 
+    def _sync_parallel_controls(self) -> None:
+        """并行模式下「连点 / 预热」不生效，把它们置灰并写清原因。"""
+        parallel = "并行" in (self.v_rmode.get() or "")
+        for name in ("chk_spam", "chk_pre"):
+            w = getattr(self, name, None)
+            if w is not None:
+                w.set_enabled(not parallel)
+        note = getattr(self, "lbl_rmode_note", None)
+        if note is not None:
+            note.configure(text="并行时「连点 / 预热」不生效，要连点请用顺序执行"
+                           if parallel else "")
+
     # ------------------------------------------------------------------ 场景页
     def _build_tab_scene(self, nb) -> None:
         page = self._scroll_page(nb, "  场景与安全  ")
@@ -986,9 +1013,16 @@ class App(tk.Tk):
         r = tk.Frame(b, bg=PANEL)
         r.grid(row=0, column=0, columnspan=6, sticky="w")
         tk.Label(r, text="模式", bg=PANEL, fg=MUTED).pack(side="left")
-        ttk.Combobox(r, textvariable=self.v_rmode, state="readonly", width=26,
-                     values=["顺序执行（抢购：一步步来）",
-                             "并行监控（多个目标同时盯）"]).pack(side="left", padx=4)
+        self.cb_rmode = ttk.Combobox(
+            r, textvariable=self.v_rmode, state="readonly", width=26,
+            values=["顺序执行（抢购：一步步来）",
+                    "并行监控（多个目标同时盯）"])
+        self.cb_rmode.pack(side="left", padx=4)
+        self.cb_rmode.bind("<<ComboboxSelected>>",
+                           lambda _e: self._sync_parallel_controls())
+        self.lbl_rmode_note = tk.Label(r, text="", bg=PANEL, fg=MUTED,
+                                       font=(FONT, 8))
+        self.lbl_rmode_note.pack(side="left", padx=(6, 0))
         self._chk(r, text="完成后重新开始", variable=self.v_loop).pack(side="left", padx=(14, 0))
         tk.Label(r, text="间隔", bg=PANEL, fg=MUTED).pack(side="left")
         ttk.Entry(r, textvariable=self.v_loopint, width=6).pack(side="left", padx=4)
@@ -1075,10 +1109,12 @@ class App(tk.Tk):
         self.v_hk_panic = tk.StringVar()
         r = tk.Frame(b, bg=PANEL)
         r.grid(row=0, column=0, columnspan=6, sticky="w")
+        from . import hotkeys as _hotkeys
         for lab, var in (("开始", self.v_hk_start), ("停止", self.v_hk_stop),
                          ("急停", self.v_hk_panic)):
             tk.Label(r, text=lab, bg=PANEL, fg=MUTED).pack(side="left")
-            ttk.Entry(r, textvariable=var, width=7).pack(side="left", padx=(4, 12))
+            ttk.Combobox(r, textvariable=var, width=7, state="readonly",
+                         values=_hotkeys.choices()).pack(side="left", padx=(4, 12))
         r2 = tk.Frame(b, bg=PANEL)
         r2.grid(row=1, column=0, columnspan=6, sticky="w", pady=(8, 0))
         ttk.Button(r2, text="环境自检", command=self.self_check).pack(side="left")
@@ -1575,6 +1611,10 @@ class App(tk.Tk):
         self._wiz_step_body = body
         self._wiz_step_content(body, cur)
 
+        self.lbl_wiz_tip = tk.Label(self.wiz_body, text="", bg=BG, fg=ERR,
+                                    font=(FONT, 9), justify="left", wraplength=780)
+        self.lbl_wiz_tip.pack(fill="x", padx=28)
+
         foot = tk.Frame(self.wiz_body, bg=BG)
         foot.pack(fill="x", padx=28, pady=(6, 18))
         if self._wiz_step > 0:
@@ -1903,11 +1943,48 @@ class App(tk.Tk):
                 self.nb.select(i)
                 return
 
+    def _wiz_note(self, text: str) -> None:
+        lbl = getattr(self, "lbl_wiz_tip", None)
+        try:
+            if lbl is not None and lbl.winfo_exists():
+                lbl.configure(text=text)
+                return
+        except Exception:
+            pass
+        if text:
+            self.log("warn", text)
+
+    def _wiz_block_reason(self) -> str:
+        """下一步之前挡一下明显没做完的步骤，免得走到底才发现是空配置。"""
+        steps = self._wiz_steps()
+        cur = steps[min(self._wiz_step, len(steps) - 1)]
+        first = self.cfg.steps[0] if self.cfg.steps else None
+        if first is None:
+            return "还没有步骤：点「← 换个场景」重新选一个。"
+        if cur == 1:
+            x, y, w, h = first.rect()
+            if w < 8 or h < 8:
+                return "先用「框选区域」圈出要看的一小块，再点下一步。"
+        if cur == 2 and first.action in ("click", "double", "right", "move", "drag"):
+            px, py = first.point_xy()
+            if not px and not py:
+                return "先用「屏幕取点」点一下要点的地方，再点下一步。"
+        if cur == 3 and first.mode in ("template", "diff") and not (
+                first.template or first.reference):
+            return "这个判定要先选图：截一张模板图 / 存一张基准画面，再点下一步。"
+        return ""
+
     def _wiz_next(self) -> None:
+        why = self._wiz_block_reason()
+        if why:
+            self._wiz_note(why)
+            return
+        self._wiz_note("")
         self._wiz_step += 1
         self._wiz_render_steps()
 
     def _wiz_back(self) -> None:
+        self._wiz_note("")
         self._wiz_step -= 1
         self._wiz_render_steps()
 
@@ -2065,6 +2142,11 @@ class App(tk.Tk):
 
     def log(self, level: str, message: str) -> None:
         self._events.append(Event(level, message, time.time()))
+        try:  # 界面日志同时落盘，出问题能事后翻
+            from .logger import get_logger
+            get_logger().write(level, message)
+        except Exception:
+            pass
 
     def _drain(self) -> None:
         if not self._events:
@@ -2143,7 +2225,10 @@ class App(tk.Tk):
         self.lst_profiles.delete(0, "end")
         self._profile_rows = rows
         for r in rows:
-            self.lst_profiles.insert("end", f"{r['name']}　（{r['steps']}步）")
+            if r.get("broken"):
+                self.lst_profiles.insert("end", f"⚠ {r['name']}（载入会先备份）")
+            else:
+                self.lst_profiles.insert("end", f"{r['name']}　（{r['steps']}步）")
 
     def _refresh_screen_label(self) -> None:
         try:
@@ -2194,6 +2279,7 @@ class App(tk.Tk):
         if cfg.steps:
             self._select_row(0)
         self._cfg_to_vars(cfg)
+        self._sync_parallel_controls()
         self._update_path_label()
         self._refresh_title()
 
@@ -3325,7 +3411,11 @@ class App(tk.Tk):
                 self.log("ok", f"试做完成：执行 {done} 次，用时 {cost:.0f} ms。"
                                f"如果目标程序有反应，就说明落点是对的。")
             else:
-                self.log("error", "试做没有执行成功：动作被跳过或参数不合法。")
+                why = getattr(actions, "last_error", "") or ""
+                msg = "试做没有执行成功" + (f"：{why}" if why
+                                          else "：动作被跳过或参数不合法")
+                msg += "。若目标程序以管理员身份运行，本软件也要右键「以管理员身份运行」。"
+                self.log("error", msg)
 
         threading.Thread(target=_go, daemon=True).start()
 

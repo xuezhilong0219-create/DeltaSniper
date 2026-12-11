@@ -205,7 +205,7 @@ def match_text(text: str, pattern: str, ignore_case: bool = True) -> tuple[bool,
             got = nums[0]
         cmp = {"<": got < want, "<=": got <= want, ">": got > want,
                ">=": got >= want, "==": got == want, "!=": got != want}
-        ok = any(cmp.values()) if op in ("==", "!=") else cmp[op]
+        ok = bool(cmp[op])
         shown = "/".join(f"{n:g}" for n in nums[:4])
         return ok, (1.0 if ok else 0.0), f"读到 {shown}，要求 {op}{want:g}"
     want = _norm(body, ignore_case)

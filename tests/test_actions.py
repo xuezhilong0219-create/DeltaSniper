@@ -113,6 +113,22 @@ def main():
                                           "scroll", "move", "drag", "wait", "alert")))
     check("is_click_like", actions.is_click_like("click") and
           not actions.is_click_like("key"))
+    print("[动作] 注入失败要留原因")
+    from dsniper import inputs as _inputs
+    from dsniper.config import Config as _Config
+    orig = _inputs.click_at
+    try:
+        def boom(*a, **kw):
+            raise PermissionError("denied")
+        _inputs.click_at = boom
+        n = actions.perform(Step(action="click", clicks=1), 10, 20, 1, _Config())
+        check("注入异常返回 0", n == 0, n)
+        check("注入异常写了 last_error", "PermissionError" in actions.last_error,
+              actions.last_error)
+    finally:
+        _inputs.click_at = orig
+    check("拖拽算点击类", actions.is_click_like("drag"))
+
     done("ACTIONS")
 
 

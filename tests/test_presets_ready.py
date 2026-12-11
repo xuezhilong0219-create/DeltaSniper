@@ -87,6 +87,13 @@ def main():
     check("完成步渲染成功", len(app._wiz_step_body.winfo_children()) > 0)
 
     app.destroy()
+    print("[开箱] 内置预设与实现一致")
+    idle = presets.build("idle_click")
+    check("挂机连点用 always（不再靠亮度伪造）",
+          idle.steps[0].mode == "always", idle.steps[0].mode)
+    p = presets.get("office_confirm")
+    check("办公确认文案不写模板匹配", "模板" not in (p.summary or ""), p.summary)
+
     done("PRESETS_READY")
 
 

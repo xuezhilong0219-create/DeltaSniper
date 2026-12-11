@@ -67,6 +67,16 @@ def main():
     check("MODES 含 text", "text" in config.MODES)
     check("标签含 OCR", "OCR" in config.MODE_LABELS["text"])
 
+    # ---- 6 个比较运算符真值表（v3.5：== / != 曾经恒真）
+    print("[OCR] 比较运算符真值表")
+    for op in ("<", "<=", ">", ">=", "==", "!="):
+        for got in (5, 10, 15):
+            ok, _, _ = ocr.match_text(str(got), f"{op}10")
+            expect = {"<": got < 10, "<=": got <= 10, ">": got > 10,
+                      ">=": got >= 10, "==": got == 10, "!=": got != 10}[op]
+            check(f"{got} {op} 10 与 Python 一致", ok == expect,
+                  f"返回 {ok}，期望 {expect}")
+
     done("OCR")
 
 

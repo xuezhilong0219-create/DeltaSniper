@@ -30,7 +30,7 @@ except Exception:  # 极早期导入失败（比如工作目录不对）时的�
 
 MANUAL = (
     "python -m pip install -r requirements.txt",
-    "（Windows 上也可以双击「启动-调试.bat」，把窗口里的报错发给作者）",
+    "（要看完整报错：在本目录打开命令行执行 python launcher.py --console）",
 )
 
 

@@ -129,8 +129,8 @@ def _idle_click() -> Config:
         name="游戏 · 挂机连点", category="游戏",
         description="不判定、纯定时连点：用于挂机点技能/收菜。"
                     "把动作设成点击，超时设 0，重复设 0 就会一直点下去。",
-        steps=[Step(name="① 定时连点", region=[0, 0, 100, 100], mode="bright",
-                    threshold=0.99, invert=True, action="click",
+        steps=[Step(name="① 定时连点", region=[0, 0, 100, 100], mode="always",
+                    action="click",
                     clicks=1, click_interval=0.05, settle=0.05, timeout=0,
                     verify=False, spam=False, repeat=0,
                     note="把「点击坐标」设到技能/按钮上，开始后就会一直点。")])
@@ -181,7 +181,7 @@ PRESETS: list[Preset] = [
     Preset("color_click", "通用 · 指定颜色就点", "通用",
            "蓝色/黄色/红色按钮也能认", _color_click),
     Preset("office_confirm", "办公 · 弹窗自动确认", "办公",
-           "模板匹配「确定」按钮，弹窗一出现就点", _office_confirm),
+           "弹窗里那个蓝色按钮一亮就点（颜色判定）", _office_confirm),
     Preset("office_key", "办公 · 回车一路确认", "办公",
            "画面变化就按回车，连过一串对话框", _office_key),
     Preset("monitor_alert", "监控 · 出现就提醒", "监控",

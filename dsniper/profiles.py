@@ -43,7 +43,15 @@ def list_profiles() -> list[dict]:
                 "mtime": os.path.getmtime(path),
             })
         except Exception:
-            continue
+            out.append({
+                "path": path,
+                "name": os.path.splitext(n)[0] + "（损坏）",
+                "category": "损坏",
+                "steps": 0,
+                "description": "这个文件读不动，可能被手动改坏了",
+                "mtime": os.path.getmtime(path),
+                "broken": True,
+            })
     out.sort(key=lambda d: -d["mtime"])
     return out
 

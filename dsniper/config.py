@@ -15,6 +15,8 @@ v2 相比 v1 的扩展：
 """
 from __future__ import annotations
 
+from . import hotkeys
+
 import json
 import os
 import shutil
@@ -296,14 +298,25 @@ class Config:
 
     @classmethod
     def load(cls, path: str | None = None) -> "Config":
+        """读档案。文件不存在 -> 默认配置；文件坏了 -> 备份后抛 ConfigCorrupt。
+
+        以前这里 except 之后 return default()，用户档案坏了会静默变成「通用示例」，
+        再点保存就把原档案覆盖掉。现在宁可报错，也不动用户文件。
+        """
         path = path or CONFIG_PATH
         try:
             with open(path, "r", encoding="utf-8") as f:
-                cfg = cls.from_dict(json.load(f))
+                raw = json.load(f)
+        except FileNotFoundError:
+            return cls.default()
+        except Exception as exc:
+            raise ConfigCorrupt(path, _backup_broken(path), exc) from exc
+        try:
+            cfg = cls.from_dict(raw)
             resolve_assets(cfg, os.path.dirname(os.path.abspath(path)))
             return cfg
-        except Exception:
-            return cls.default()
+        except Exception as exc:
+            raise ConfigCorrupt(path, _backup_broken(path), exc) from exc
 
     def copy(self) -> "Config":
         import copy as _copy
@@ -466,4 +479,42 @@ def validate(cfg: Config, screen: tuple[int, int] | None = None) -> list[Issue]:
         if s.action == "drag" and len(s.drag_to) < 2:
             issues.append(Issue("error", i, f"步骤「{s.name}」拖拽还没设终点",
                                 "用「屏幕取点」选择拖拽终点"))
+
+    hk = [(n, getattr(cfg, k, "")) for n, k in
+          (("开始", "hotkey_start"), ("停止", "hotkey_stop"), ("急停", "hotkey_panic"))]
+    for name, key in hk:
+        if not str(key or "").strip():
+            issues.append(Issue("error", -1, f"{name}热键是空的",
+                                "在「快捷键与日志」里选一个键，例如 F9"))
+        elif not hotkeys.is_valid(key):
+            issues.append(Issue("error", -1, f"{name}热键「{key}」不支持",
+                                "从下拉列表里选：F1~F12、ESC、ENTER、SPACE 等"))
+    keys = [str(k or "").strip().upper() for _, k in hk]
+    if len(set(keys)) < len(keys):
+        issues.append(Issue("error", -1, "开始 / 停止 / 急停 用了同一个键",
+                            "它们要互不相同，否则按下去会同时触发两件事"))
     return issues
+
+
+def _backup_broken(path: str) -> str:
+    """把读不动的档案改名留证，返回备份路径（失败返回空串）。"""
+    try:
+        import time as _t
+        bak = f"{path}.bak-{_t.strftime('%Y%m%d-%H%M%S')}"
+        os.replace(path, bak)
+        return bak
+    except Exception:
+        return ""
+
+
+class ConfigCorrupt(Exception):
+    """配置文件读不动（JSON 坏了 / 字段类型不对）。原文件已改名备份。"""
+
+    def __init__(self, path: str, backup: str, cause: Exception):
+        self.path = path
+        self.backup = backup
+        self.cause = cause
+        where = (f"原文件已另存为 {os.path.basename(backup)}" if backup
+                 else "原文件未能备份，请手动检查")
+        super().__init__(f"档案读不动：{os.path.basename(path)}"
+                         f"（{type(cause).__name__}: {cause}）。{where}")
