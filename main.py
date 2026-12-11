@@ -148,7 +148,77 @@ def run_headless(name: str | None, dry: bool) -> int:
     return 0 if eng.reason == StopReason.SUCCESS else 1
 
 
+def _report(exc_type, exc, tb, kind: str = "程序崩溃") -> str:
+    """把未捕获异常写进崩溃日志，并尽量弹窗告诉用户 —— pythonw 没有控制台，
+    否则双击启动失败时用户只会看到窗口一闪而过。"""
+    import traceback
+
+    from dsniper.logger import LOG_DIR, get_logger
+
+    text = "".join(traceback.format_exception(exc_type, exc, tb))
+    path = ""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        path = os.path.join(LOG_DIR, "crash-" + time.strftime("%Y%m%d-%H%M%S") + ".log")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"[{kind}] {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+            f.write(text)
+    except Exception:
+        path = ""
+    try:
+        get_logger().write("ERROR", kind + "：" + str(exc))
+    except Exception:
+        pass
+    last = (text.strip().splitlines() or ["（无信息）"])[-1]
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        win = tk.Tk()
+        win.withdraw()
+        messagebox.showerror(
+            "DeltaSniper 出错了",
+            f"{kind}：\n\n{last}\n\n"
+            f"完整信息已写入：\n{path or LOG_DIR}\n\n"
+            "把这个文件发给作者，就能定位问题。",
+        )
+        win.destroy()
+    except Exception:
+        pass
+    return path
+
+
+def _install_crash_guard() -> None:
+    def hook(exc_type, exc, tb):
+        _report(exc_type, exc, tb)
+
+    sys.excepthook = hook
+    try:
+        import threading
+
+        def thook(args):
+            if args.exc_type is SystemExit:
+                return
+            _report(args.exc_type, args.exc_value, args.exc_traceback, "后台线程出错")
+
+        threading.excepthook = thook
+    except Exception:
+        pass
+
+
+def _friendly_import_error(exc) -> int:
+    """缺库时不要甩 traceback：告诉用户双击「启动.bat」会自动装。"""
+    from dsniper import deps
+
+    missing = [s for s in deps.status() if s["kind"] == "必需" and not s["ok"]]
+    print("启动失败：缺少必需的库 —— " + (", ".join(s["package"] for s in missing) or str(exc)))
+    print("双击「启动.bat」会自动帮你安装；也可以手动执行：")
+    print("    python -m pip install -r requirements.txt")
+    _report(type(exc), exc, exc.__traceback__, "缺少必需的库")
+    return 3
+
+
 def main() -> int:
+    _install_crash_guard()
     ap = argparse.ArgumentParser(prog="DeltaSniper")
     ap.add_argument("--run", nargs="?", const="", metavar="档案",
                     help="不开界面直接跑（可跟档案名或预设 key）")
@@ -167,8 +237,11 @@ def main() -> int:
     if args.run is not None:
         return run_headless(args.run or None, args.dry)
 
-    from dsniper.gui import main as gui_main
-    gui_main()
+    try:
+        from dsniper.gui import main as gui_main
+        gui_main()
+    except ImportError as exc:
+        return _friendly_import_error(exc)
     return 0
 
 

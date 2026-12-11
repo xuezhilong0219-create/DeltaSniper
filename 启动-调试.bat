@@ -1,8 +1,21 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-rem 调试启动：保留控制台，报错和日志都能看到；缺依赖时也不会闪退。
-python main.py %*
+title DeltaSniper (debug console)
+echo ============================================================
+echo  Debug mode: everything is printed in this window.
+echo  Use this when the normal launcher closes without a window.
+echo ============================================================
 echo.
-echo 程序已退出，按任意键关闭窗口。
-pause >nul
+where python.exe >nul 2>nul
+if errorlevel 1 goto nopython
+python.exe launcher.py --console
+echo.
+echo Exit code: %errorlevel%
+pause
+exit /b 0
+
+:nopython
+echo   Python was not found. Install Python 3.9+ and tick "Add Python to PATH".
+pause
+exit /b 1

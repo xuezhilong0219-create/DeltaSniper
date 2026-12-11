@@ -28,6 +28,7 @@ TESTS = [
     "test_gui_smoke.py",
     "test_wizard_smoke.py",
     "test_presets_ready.py",
+    "test_launcher.py",
 ]
 
 only = sys.argv[1].lower() if len(sys.argv) > 1 else ""

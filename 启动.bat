@@ -1,16 +1,34 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-rem 先检查必需依赖；缺了就打开控制台提示，避免 pythonw 启动后直接闪退看不到原因。
-python -c "import numpy, cv2, PIL" >nul 2>nul
-if errorlevel 1 (
-    echo 检测到缺少必需依赖，先在本窗口安装：
-    echo     pip install -r requirements.txt
-    echo.
-    python main.py
-    echo.
-    echo 程序已退出，按任意键关闭窗口。
-    pause >nul
-    exit /b
-)
-start "" pythonw main.py
+title DeltaSniper
+
+rem This file is deliberately ASCII-only with CRLF line endings:
+rem a .bat containing Chinese breaks under a different console codepage
+rem (cmd slices the comment lines and runs them as commands).
+rem All user-facing messages come from launcher.py instead.
+
+rem Pick a real Python, skipping the Microsoft Store alias stub
+rem (C:\...\WindowsApps\pythonw.exe just opens the Store).
+set "PYW="
+for /f "delims=" %%I in ('where pyw.exe 2^>nul') do if not defined PYW set "PYW=%%I"
+if defined PYW goto launch
+for /f "delims=" %%I in ('where pythonw.exe 2^>nul') do if not defined PYW set "PYW=%%I"
+if not defined PYW goto nopython
+echo "%PYW%" | find /i "WindowsApps" >nul
+if not errorlevel 1 goto nopython
+
+:launch
+start "" "%PYW%" launcher.py
+exit /b 0
+
+:nopython
+echo.
+echo   Python was not found on this computer.
+echo.
+echo   1. Download Python 3.9 or newer: https://www.python.org/downloads/
+echo   2. During setup, tick "Add Python to PATH".
+echo   3. Double-click this file again.
+echo.
+pause
+exit /b 1
